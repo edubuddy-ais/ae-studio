@@ -4,6 +4,7 @@ use super::*;
 enum Provider {
     Gemini,
     Groq,
+    OpenRouter,
     FreeLlmApi,
 }
 
@@ -12,8 +13,9 @@ impl Provider {
         match name {
             "gemini" => Ok(Self::Gemini),
             "groq" => Ok(Self::Groq),
+            "openrouter" => Ok(Self::OpenRouter),
             "freellmapi" => Ok(Self::FreeLlmApi),
-            _ => Err(bad("Choose Gemini, Groq, or the local FreeLLMAPI gateway")),
+            _ => Err(bad("Choose Gemini, Groq, OpenRouter or FreeLLMAPI")),
         }
     }
 
@@ -29,6 +31,8 @@ impl Provider {
             Ok(Self::Gemini)
         } else if key.starts_with("gsk_") {
             Ok(Self::Groq)
+        } else if key.starts_with("sk-or-") {
+            Ok(Self::OpenRouter)
         } else if key.starts_with("freellmapi-") {
             Ok(Self::FreeLlmApi)
         } else {
@@ -42,6 +46,7 @@ impl Provider {
         match self {
             Self::Gemini => "gemini",
             Self::Groq => "groq",
+            Self::OpenRouter => "openrouter",
             Self::FreeLlmApi => "freellmapi",
         }
     }
@@ -50,6 +55,7 @@ impl Provider {
         match self {
             Self::Gemini => "GEMINI_API_KEY",
             Self::Groq => "GROQ_API_KEY",
+            Self::OpenRouter => "OPENROUTER_API_KEY",
             Self::FreeLlmApi => "FREELLMAPI_API_KEY",
         }
     }
@@ -66,6 +72,9 @@ impl Provider {
                 .header("x-goog-api-key", key)),
             Self::Groq => Ok(client
                 .get("https://api.groq.com/openai/v1/models")
+                .bearer_auth(key)),
+            Self::OpenRouter => Ok(client
+                .get("https://openrouter.ai/api/v1/models")
                 .bearer_auth(key)),
             Self::FreeLlmApi => {
                 let port = gateway_port().map_err(bad)?;
@@ -92,6 +101,9 @@ impl Provider {
             .ok_or_else(|| bad("Unexpected model discovery response"))?;
         let mut models = Vec::new();
         for entry in entries {
+            if self == Self::OpenRouter && !openrouter_free_model(entry) {
+                continue;
+            }
             let id = if self == Self::Gemini {
                 if !entry["supportedGenerationMethods"]
                     .as_array()
@@ -106,7 +118,8 @@ impl Provider {
                 entry["id"].as_str()
             };
             if let Some(id) = id.filter(|id| {
-                id.len() <= 160
+                !id.is_empty()
+                    && id.len() <= 160
                     && id
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
@@ -118,6 +131,29 @@ impl Provider {
         models.dedup();
         Ok(models)
     }
+}
+
+const OPENROUTER_CHAT: &str = "https://openrouter.ai/api/v1/chat/completions";
+
+fn openrouter_free_model(entry: &Value) -> bool {
+    let Some(id) = entry["id"].as_str() else {
+        return false;
+    };
+    if !id.ends_with(":free") {
+        return false;
+    }
+    let Some(pricing) = entry["pricing"].as_object() else {
+        return false;
+    };
+    let zero = |value: &Value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.parse::<f64>().ok())
+            == Some(0.0)
+    };
+    pricing.get("prompt").is_some_and(zero)
+        && pricing.get("completion").is_some_and(zero)
+        && pricing.values().all(zero)
 }
 
 #[derive(Deserialize)]
@@ -160,7 +196,24 @@ pub async fn check(
         .or_else(|| env::var(provider.variable()).ok())
         .filter(|key| (12..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or_else(|| bad("No valid API key for this provider"))?;
-    usage_policy::reserve(&a,provider.name(),false).map_err(bad)?;
+    usage_policy::reserve(&a, provider.name(), false).map_err(bad)?;
+    if provider == Provider::OpenRouter {
+        let key_status = a
+            .client
+            .get("https://openrouter.ai/api/v1/key")
+            .bearer_auth(&key)
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+            .map_err(|_| bad("Could not reach OpenRouter key verification"))?;
+        if !key_status.status().is_success() {
+            return Err(bad(format!(
+                "OpenRouter key verification returned HTTP {}",
+                key_status.status().as_u16()
+            )));
+        }
+        usage_policy::reserve(&a, provider.name(), false).map_err(bad)?;
+    }
     let response = provider
         .request(&a.client, &key)?
         .timeout(Duration::from_secs(12))
@@ -432,6 +485,10 @@ mod tests {
             Provider::Groq
         );
         assert_eq!(
+            Provider::detect("sk-or-example-test").unwrap(),
+            Provider::OpenRouter
+        );
+        assert_eq!(
             Provider::detect("freellmapi-example-test").unwrap(),
             Provider::FreeLlmApi
         );
@@ -447,6 +504,20 @@ mod tests {
         assert_eq!(
             Provider::Gemini.models(&payload).unwrap(),
             ["gemini-2.5-flash"]
+        );
+    }
+
+    #[test]
+    fn openrouter_excludes_priced_and_unverified_models() {
+        let response = json!({"data": [
+            {"id":"vendor/free:free","pricing":{"prompt":"0","completion":"0","image":"0"}},
+            {"id":"vendor/paid","pricing":{"prompt":"0","completion":"0"}},
+            {"id":"vendor/unknown:free","pricing":{"prompt":"0"}},
+            {"id":"vendor/paid-vision:free","pricing":{"prompt":"0","completion":"0","image":"0.012"}}
+        ]});
+        assert_eq!(
+            Provider::OpenRouter.models(&response).unwrap(),
+            ["vendor/free:free"]
         );
     }
 }
@@ -571,8 +642,50 @@ pub fn vision_route(a: &App) -> Result<(&'static str, String, ConnectionConfig),
                 config,
             ))
         }
+        "openrouter" => {
+            let config = managed.ok_or("Connect an OpenRouter free model in Settings")?;
+            Ok(("openrouter", OPENROUTER_CHAT.into(), config))
+        }
         _ => Err("Select an explicitly free reviewer route".into()),
     }
+}
+
+fn openrouter_routing() -> Value {
+    json!({"allow_fallbacks":false,"max_price":{"prompt":0,"completion":0,"request":0,"image":0}})
+}
+
+pub async fn openrouter_review(
+    a: &App,
+    prompt: &str,
+    config: ConnectionConfig,
+    max_tokens: u64,
+) -> Result<String, String> {
+    budget(a, "openrouter")?;
+    let response = a
+        .client
+        .post(OPENROUTER_CHAT)
+        .bearer_auth(&config.key)
+        .json(
+            &json!({"model":config.model,"messages":[{"role":"user","content":prompt}],
+            "max_tokens":max_tokens,"stream":false,"provider":openrouter_routing()}),
+        )
+        .send()
+        .await
+        .map_err(|_| "Could not reach OpenRouter")?;
+    if !response.status().is_success() {
+        return Err(format!("OpenRouter HTTP {}", response.status().as_u16()));
+    }
+    let response = json_response(response, 256 * 1024).await?;
+    let text = response
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .ok_or("OpenRouter returned no text")?;
+    let text = workflow::redact(&text.replace(&config.key, "[REDACTED]"));
+    Ok(format!(
+        "Direct OpenRouter reviewer\n{}",
+        chars(&text, 16000)
+    ))
 }
 
 pub async fn request_vision(
@@ -605,9 +718,12 @@ pub async fn request_vision(
         "max_tokens"
     };
     payload[token_field] = json!(if final_report { 1000 } else { 500 });
+    if provider == "openrouter" {
+        payload["provider"] = openrouter_routing();
+    }
     let response = client
         .post(url)
-        .bearer_auth(config.key)
+        .bearer_auth(&config.key)
         .timeout(Duration::from_secs(60))
         .json(&payload)
         .send()
@@ -623,7 +739,7 @@ pub async fn request_vision(
     data.pointer("/choices/0/message/content")
         .and_then(Value::as_str)
         .filter(|text| !text.trim().is_empty())
-        .map(|s| chars(s, 8000))
+        .map(|s| chars(&s.replace(&config.key, "[REDACTED]"), 8000))
         .ok_or_else(|| "Reviewer returned no text".into())
 }
 

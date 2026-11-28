@@ -822,6 +822,7 @@ impl Studio {
                     ("auto", "Detect from key"),
                     ("gemini", "Gemini"),
                     ("groq", "Groq"),
+                    ("openrouter", "OpenRouter"),
                     ("freellmapi", "FreeLLMAPI"),
                 ];
                 let label = choices
@@ -936,6 +937,7 @@ impl Studio {
             for (id, name) in [
                 ("gemini", "Gemini"),
                 ("groq", "Groq"),
+                ("openrouter", "OpenRouter"),
                 ("freellmapi", "FreeLLMAPI"),
             ] {
                 ui.horizontal(|ui| {

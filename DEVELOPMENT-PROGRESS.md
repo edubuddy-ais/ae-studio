@@ -52,5 +52,14 @@ Linux verification passed for the locked release build, eight Rust tests, eleven
 
 Live provider calls, Obsidian application integration, Roblox Studio, real device behavior, Windows installation, and public release remain unverified. The mock workflow uses local Markdown files and does not require an Obsidian process.
 
-## Expanded company roster (source update)
-- Added ten on-demand specialists, 24 agents total. Role-specific prompts, shared Obsidian reference retrieval, free route budgets, focused Company Mode allocation, post-proposal quality review, native roster and tests updated. Full-team plan up to 36 tasks, still one worker and existing API caps. No new API required. QA, performance, security and release review supplied evidence; no new autonomous test/edit/publish tool privileges. Rust/Windows/live tests pending in this environment.
+## Company roster and provider integration
+
+- Integrated the 24 built-in agents, department-specific vault retrieval, mission planning, usage settings, and approval routes from main with the connection and specialist profile work. Focused and full-team plans retain one worker and request limits. Managed reviewer connections also serve specialists by default, with a lower output cap for the lightweight worker.
+- Added recognition of OpenRouter keys and a separate key status check. Model selection only accepts catalog entries marked free with explicit zero pricing. Text and vision requests apply zero-price routing constraints. Unit tests verify the model filter. Upstream account authentication, billing and inference are pending.
+- The combined source passed the locked Linux release build, 28 Rust tests, 11 Python tests, and three localhost HTTP and operations suites. These cover account discovery and routing with a fixture, CLI subprocess arguments, mission planning, request caps, tool exclusion, actual vault files and Blender 4.3.2 scene generation, inspection, mesh preview and GLB and FBX export. Both Linux launcher modes passed startup checks with a path containing spaces.
+
+## Windows packaging phase
+
+- Cross-built the three Windows x64 release binaries and created `AeStudio-Setup.exe`, a portable ZIP and SHA-256 checksums. The installer bundles the native desktop, backend, launcher, tools, templates and a pinned Python runtime with notices. Checksums and portable archive integrity passed.
+- Windows CI builds the installer from main and runs a silent install, two isolated launcher modes, a bundled Python import check, and a data-preserving silent uninstall before uploading its artifact. The package installs per user. There is no signing certificate configured.
+- A Windows compatibility-layer attempt on this host encountered runtime initialization problems. Native Windows install, actual first launch and uninstall, and the 8 GB RAM and RTX 3050 workload remain release gates. This phase did not publish a public release.

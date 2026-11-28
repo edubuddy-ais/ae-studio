@@ -194,6 +194,7 @@ async fn providers(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>>
     auth(&a, &h)?;
     let gemini = providers::configured(&a, "gemini");
     let groq = providers::configured(&a, "groq");
+    let openrouter = providers::configured(&a, "openrouter");
     let gateway = providers::configured(&a, "freellmapi");
     let reviewer = providers::selected_reviewer(&a)
         .map(|(route, _)| route.to_owned())
@@ -208,6 +209,7 @@ async fn providers(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>>
         "freellmapi":{"configured":gateway.is_some() || free_config().is_ok(),
                       "managed":gateway.is_some(),"model":gateway.map(|c| c.model).unwrap_or_else(|| env::var("NEXUS_FREELLMAPI_MODEL").unwrap_or_else(|_| "auto".into()))},
         "groq":{"configured":groq.is_some() || groq_config().is_ok(),"managed":groq.is_some(),"model":groq.map(|c| c.model)},
+        "openrouter":{"configured":openrouter.is_some(),"managed":openrouter.is_some(),"model":openrouter.map(|c| c.model)},
         "reviewer_route":reviewer,"mock":a.mock,
         "free_reviewer_policy":"Explicit route only; verify free-tier account; no automatic direct fallback"
     })))
@@ -454,6 +456,13 @@ fn gateway_port() -> Result<u16, String> {
     if port == 0 {
         return Err("Invalid local gateway port".into());
     }
+    let backend_port = env::var("NEXUS_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(47831);
+    if port == backend_port {
+        return Err("FreeLLMAPI must use a separate loopback port".into());
+    }
     Ok(port)
 }
 async fn free_text(a: &App, prompt: &str, max_tokens: u64) -> Result<String, String> {
@@ -471,10 +480,6 @@ async fn free_text_configured(
 ) -> Result<String, String> {
     if a.mock {
         return Err("FreeLLMAPI disabled in mock mode".into());
-    }
-    let backend_port = env::var("NEXUS_PORT").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or(47831);
-    if gateway_port()? == backend_port {
-        return Err("FreeLLMAPI must use a separate loopback port".into());
     }
     let (url, key, model) = match configured {
         Some(c) => (
@@ -537,6 +542,7 @@ async fn groq_review(
     a: &App,
     prompt: &str,
     configured: Option<providers::ConnectionConfig>,
+    max_tokens: u64,
 ) -> Result<String, String> {
     let (key, model) = match configured {
         Some(c) => (c.key, c.model),
@@ -552,7 +558,7 @@ async fn groq_review(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "Groq client initialization failed")?;
-    let r=client.post("https://api.groq.com/openai/v1/chat/completions").bearer_auth(key).json(&json!({"model":model,"messages":[{"role":"user","content":prompt}],"max_completion_tokens":1800,"stream":false})).send().await.map_err(|_|"Groq connection failed")?;
+    let r=client.post("https://api.groq.com/openai/v1/chat/completions").bearer_auth(&key).json(&json!({"model":model,"messages":[{"role":"user","content":prompt}],"max_completion_tokens":max_tokens,"stream":false})).send().await.map_err(|_|"Groq connection failed")?;
     if !r.status().is_success() {
         return Err(format!(
             "Groq HTTP {} (no paid or gateway fallback)",
@@ -567,9 +573,37 @@ async fn groq_review(
         .ok_or_else(|| "No text from Groq reviewer".to_string())?;
     Ok(format!(
         "Direct Groq (text evidence only)\n{}",
-        chars(content, 16000)
+        chars(&content.replace(&key, "[REDACTED]"), 16000)
     ))
 }
+
+async fn reviewer_text(a: &App, prompt: &str, max_tokens: u64, default: &str) -> Result<String,String> {
+    let (route, config) = match providers::selected_reviewer(a) {
+        Some((route, Some(config))) => (route, Some(config)),
+        Some((_, None)) => return Err("Connect the selected reviewer provider in Settings".into()),
+        None => (default, None),
+    };
+    match route {
+        "ae" => ai_gateway::review(a, prompt).await,
+        "groq" => groq_review(a, prompt, config, max_tokens).await,
+        "freellmapi" => free_text_configured(a, prompt, max_tokens, config).await,
+        "openrouter" => {
+            let config = config.ok_or("Connect an OpenRouter free model in Settings")?;
+            providers::openrouter_review(a, prompt, config, max_tokens).await
+        }
+        _ => Err("Unknown reviewer route".into()),
+    }
+}
+
+async fn specialist_text(a: &App, prompt: &str, setting: &str) -> Result<String,String> {
+    match env::var(setting) {
+        Ok(route) if route == "ae" => ai_gateway::review(a, prompt).await,
+        Ok(route) if route == "freellmapi" => free_text(a, prompt, 1800).await,
+        Ok(_) => Err(format!("Unknown route for {setting}")),
+        Err(_) => reviewer_text(a, prompt, 1800, "freellmapi").await,
+    }
+}
+
 async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String> {
     if a.mock {
         return Ok(format!("MOCK ONLY: {} received task. No model called, no playtest performed, no files changed.",t.agent));
@@ -578,56 +612,26 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
         return research::run(a, &t.prompt).await;
     }
     if departments::scope(&t.agent).is_some() {
-        return match env::var("AE_SPECIALIST_ROUTE").unwrap_or_else(|_| "freellmapi".into()).as_str(){
-            "freellmapi"=>free_text(a,&prompt,1800).await,
-            "ae"=>ai_gateway::review(a,&prompt).await,
-            _=>Err("Unknown specialist route; choose freellmapi or ae".into()),
-        };
+        return specialist_text(a, &prompt, "AE_SPECIALIST_ROUTE").await;
     }
     if t.agent == "artist" {
-        return match env::var("AE_ARTIST_ROUTE").unwrap_or_else(|_| "freellmapi".into()).as_str() {
-            "freellmapi" => free_text(a, &prompt, 1800).await,
-            "ae" => ai_gateway::review(a, &prompt).await,
-            _ => Err("Unknown Artist route; choose freellmapi or ae".into()),
-        };
+        return specialist_text(a, &prompt, "AE_ARTIST_ROUTE").await;
     }
     if sfx_designer(&t.agent) {
-        return match env::var("AE_SFX_DESIGNER_ROUTE").unwrap_or_else(|_| "freellmapi".into()).as_str() {
-            "freellmapi" => free_text(a, &prompt, 1800).await,
-            "ae" => ai_gateway::review(a, &prompt).await,
-            _ => Err("Unknown SFX designer route; choose freellmapi or ae".into()),
-        };
+        return specialist_text(a, &prompt, "AE_SFX_DESIGNER_ROUTE").await;
     }
     if vfx_designer(&t.agent) {
         // Independent opt-in free text route; no native CLI or paid fallback.
-        return match env::var("AE_VFX_DESIGNER_ROUTE").unwrap_or_else(|_| "freellmapi".into()).as_str() {
-            "freellmapi" => free_text(a, &prompt, 1800).await,
-            "ae" => ai_gateway::review(a, &prompt).await,
-            _ => Err("Unknown VFX designer route; choose freellmapi or ae".into()),
-        };
+        return specialist_text(a, &prompt, "AE_VFX_DESIGNER_ROUTE").await;
     }
     if light_worker(&t.agent) {
         if t.prompt.len() > 8000 { return Err("Light worker task exceeds 8000 bytes; delegate to a lead".into()); }
-        return free_text(a, &prompt, 768).await;
+        return reviewer_text(a, &prompt, 768, "freellmapi").await;
     }
     let route = profiles::assignment(a, &t.agent)?.lead;
     if tester(&t.agent) {
-        let (route, configured) = match providers::selected_reviewer(a) {
-            Some((name, Some(config))) => (name.to_string(), Some(config)),
-            Some((_, None)) => {
-                return Err("Connect the selected reviewer provider in Settings".into())
-            }
-            None => (
-                env::var("NEXUS_REVIEWER_ROUTE").unwrap_or_else(|_| "freellmapi".into()),
-                None,
-            ),
-        };
-        return match route.as_str() {
-            "ae" => ai_gateway::review(a, &prompt).await,
-            "groq" => groq_review(a, &prompt, configured).await,
-            "freellmapi" => free_text_configured(a, &prompt, 1800, configured).await,
-            _ => Err("Unknown reviewer route".into()),
-        };
+        let route = env::var("NEXUS_REVIEWER_ROUTE").unwrap_or_else(|_| "freellmapi".into());
+        return reviewer_text(a, &prompt, 1800, &route).await;
     }
     if route == "gemini" {
         let (key, model) = match providers::configured(a, "gemini") {

@@ -25,7 +25,7 @@ class Gateway(BaseHTTPRequestHandler):
         if self.path != '/v1/chat/completions' or self.headers.get('Authorization') != 'Bearer '+fake_key:
             self.send_error(401); return
         seen.append(body)
-        if len(seen) > 6:
+        if len(seen) > 8:
             self.send_error(429); return
         data = json.dumps({'choices':[{'message':{'content':'Synthetic test report; no gameplay performed'}}]}).encode()
         self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('X-Routed-Via','mock/free'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -97,12 +97,17 @@ try:
                 assert agent in seen[-1]['messages'][0]['content']
                 assert seen[-1]['model']=='fixture-text' and seen[-1]['stream'] is False
                 assert req('/v1/tasks/'+str(t['id'])+'/decision',{'decision':'approved'})['changes_applied'] is False
-            assert len(seen)==6
-            t=finished('pc-8-10'); assert t['status']=='failed' and '429' in t['result']; assert len(seen)==7
+            for agent, tokens in (('game-designer', 1800), ('freellmapi-light', 768)):
+                t = finished(agent)
+                assert t['status'] == 'completed', t
+                assert 'Synthetic test report' in t['result']
+                assert seen[-1]['model'] == 'fixture-text' and seen[-1]['max_tokens'] == tokens
+            assert len(seen)==8
+            t=finished('pc-8-10'); assert t['status']=='failed' and '429' in t['result']; assert len(seen)==9
             assert req('/v1/providers/freellmapi/disconnect',{})['disconnected']
             t=finished('pc-8-10')
             assert t['status']=='failed' and 'selected reviewer' in t['result']
-            assert len(seen)==7, 'Disconnected connection fell back to the environment key'
+            assert len(seen)==9, 'Disconnected connection fell back to the environment key'
             print('Gateway smoke test passed')
         finally:
             server.terminate(); server.wait(timeout=10)
