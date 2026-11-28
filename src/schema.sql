@@ -16,3 +16,6 @@ CREATE TABLE IF NOT EXISTS research_usage(day TEXT PRIMARY KEY, requests INTEGER
 CREATE TABLE IF NOT EXISTS research_requests(task_id INTEGER PRIMARY KEY REFERENCES tasks(id), requester_task_id INTEGER REFERENCES tasks(id), followup_task_id INTEGER REFERENCES tasks(id));
 
 CREATE TABLE IF NOT EXISTS roblox_uploads(id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id), agent TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, source TEXT NOT NULL, bytes BLOB NOT NULL, digest TEXT NOT NULL, creator TEXT NOT NULL, universe TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', operation TEXT, asset_id TEXT, moderation TEXT, grant_state TEXT NOT NULL DEFAULT 'not_granted', created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+
+CREATE TABLE IF NOT EXISTS roblox_pass_icon_updates(upload_id INTEGER PRIMARY KEY REFERENCES roblox_uploads(id),pass_id TEXT NOT NULL,universe TEXT NOT NULL,state TEXT NOT NULL,created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS roblox_asset_integrations(upload_id INTEGER PRIMARY KEY REFERENCES roblox_uploads(id),task_id INTEGER NOT NULL REFERENCES tasks(id));

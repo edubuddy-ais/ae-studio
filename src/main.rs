@@ -867,6 +867,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/roblox/uploads/{id}/decision", post(roblox_upload::decision))
         .route("/v1/roblox/uploads/{id}/refresh", post(roblox_upload::refresh))
         .route("/v1/roblox/uploads/{id}/grant", post(roblox_upload::grant))
+        .route("/v1/roblox/uploads/{id}/pass-icon", post(roblox_upload::pass_icon))
+        .route("/v1/roblox/uploads/{id}/integrate", post(roblox_upload::integrate))
         .route("/v1/research/requests", post(research::request))
         .route("/v1/research/status", get(research::status))
         .route("/v1/studio/missions", post(studio_company::create).get(studio_company::list))

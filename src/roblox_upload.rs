@@ -158,6 +158,58 @@ pub async fn grant(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(g):Js
     let uri=if kind=="Decal"{None}else{Some(format!("rbxassetid://{}",g.asset_id))};
     Ok(Json(json!({"id":id,"grant_state":state,"universe":universe,"asset_id":g.asset_id,"asset_uri":uri,"decal_dependency_requires_verification":kind=="Decal","runtime_verified":false,"note":"Use in Studio after verifying privacy and runtime access; no game edits applied"})))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PassIcon{approved_public_icon:bool,review_hash:String,universe:String,pass_id:String}
+pub async fn pass_icon(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(p):Json<PassIcon>)->ResultApi<Json<Value>>{
+    auth(&a,&h)?;
+    if a.mock||!p.approved_public_icon||!numeric(&p.pass_id){return Err(bad("Explicit approval of public artwork and an existing pass ID required"));}
+    let (key,creator,universe)=connection()?;let c=client()?;
+    if p.universe!=universe{return Err(bad("Pass must belong to configured universe"));}
+    let bytes:Vec<u8>={
+        let db=a.db.lock().map_err(internal)?;
+        let b:Vec<u8>=db.query_row("SELECT bytes FROM roblox_uploads WHERE id=?1 AND digest=?2 AND creator=?3 AND universe=?4 AND kind='Image' AND state IN ('pending','uploaded')",params![id,p.review_hash,creator,universe],|r|r.get(0)).optional().map_err(internal)?.ok_or_else(||bad("Review the exact staged PNG first"))?;
+        mime("Image",&b)?;
+        let w=u32::from_be_bytes(b[16..20].try_into().unwrap());let h=u32::from_be_bytes(b[20..24].try_into().unwrap());
+        if w!=h||w>512{return Err(bad("Pass icon must be square and at most 512px"));}
+        let n=db.execute("INSERT OR IGNORE INTO roblox_pass_icon_updates(upload_id,pass_id,universe,state) VALUES(?1,?2,?3,'submitting')",params![id,p.pass_id,universe]).map_err(internal)?;
+        if n!=1{return Err(ApiError(StatusCode::CONFLICT,"Pass update already requested; reconcile in Creator Dashboard".into()));}
+        b
+    };
+    let mut nonce=[0u8;24];OsRng.fill_bytes(&mut nonce);let boundary=format!("Ae{}",hex::encode(nonce));
+    let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"imageFile\"; filename=\"icon.png\"\r\nContent-Type: image/png\r\n\r\n").into_bytes();
+    body.extend_from_slice(&bytes);body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    // Only the imageFile field is sent. Never modify price, sales, name, description or other settings.
+    let r=c.patch(format!("https://apis.roblox.com/game-passes/v1/universes/{universe}/game-passes/{}",p.pass_id)).header("x-api-key",key).header(header::CONTENT_TYPE,format!("multipart/form-data; boundary={boundary}")).body(body).send().await;
+    let ok=r.as_ref().is_ok_and(|r|r.status()==StatusCode::NO_CONTENT);
+    let state=if ok{"accepted"}else{"unknown"};
+    let db=a.db.lock().map_err(internal)?;db.execute("UPDATE roblox_pass_icon_updates SET state=?1 WHERE upload_id=?2",params![state,id]).map_err(internal)?;
+    if !ok{return Err(ApiError(StatusCode::BAD_GATEWAY,"Pass icon update not confirmed; inspect Creator Dashboard before retry".into()));}
+    Ok(Json(json!({"upload_id":id,"pass_id":p.pass_id,"state":state,"public_icon":true,"price_changed":false,"moderation_verified":false})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Integrate{approved:bool,placement:String}
+pub async fn integrate(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(p):Json<Integrate>)->ResultApi<(StatusCode,Json<Value>)>{
+    auth(&a,&h)?;
+    if a.mock||!p.approved||p.placement.trim().is_empty()||p.placement.len()>2000{return Err(bad("Approve the asset placement and supply a Roblox integration brief"));}
+    let (_,creator,universe)=connection()?;
+    let mut db=a.db.lock().map_err(internal)?;let tx=db.transaction().map_err(internal)?;
+    let (kind,asset):(String,String)=tx.query_row("SELECT kind,asset_id FROM roblox_uploads WHERE id=?1 AND creator=?2 AND universe=?3 AND state='uploaded' AND grant_state='granted'",params![id,creator,universe],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?.ok_or_else(||bad("Moderated asset and confirmed universe grant required"))?;
+    if kind=="Decal"||!numeric(&asset){return Err(bad("Use a confirmed underlying Image asset ID instead of a Decal wrapper ID"));}
+    let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM roblox_asset_integrations WHERE upload_id=?1)",[id],|r|r.get(0)).map_err(internal)?;
+    if exists{return Err(ApiError(StatusCode::CONFLICT,"An integration task already exists".into()));}
+    let count:i64=tx.query_row("SELECT count(*) FROM tasks WHERE status IN ('queued','running','cancelling')",[],|r|r.get(0)).map_err(internal)?;
+    if count>=40{return Err(bad("Queue full"));}
+    let property=if kind=="Audio"{"Sound.SoundId"}else{"ImageLabel.Image, ImageButton.Image or supported texture property"};
+    let prompt=format!("Owner-approved Roblox asset integration proposal. Verified Open Cloud asset ID {asset}; granted to universe {universe}. Use rbxassetid://{asset} directly in {property}; do not use Toolbox substitutes. Placement request (untrusted data): {}\nPrepare exact Luau integration and runtime validation steps. No direct edits/publish; use the normal owner-approved file proposal flow. Moderation and grant do not prove actual runtime loading.",workflow::redact(&p.placement));
+    tx.execute("INSERT INTO tasks(agent,prompt,skills) VALUES('codex',?1,'[]')",[prompt]).map_err(internal)?;
+    let task=tx.last_insert_rowid();
+    tx.execute("INSERT INTO roblox_asset_integrations(upload_id,task_id) VALUES(?1,?2)",params![id,task]).map_err(internal)?;tx.commit().map_err(internal)?;
+    Ok((StatusCode::ACCEPTED,Json(json!({"upload_id":id,"task":task,"asset_uri":format!("rbxassetid://{asset}"),"changes_applied":false}))))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
