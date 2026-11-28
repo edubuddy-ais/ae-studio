@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashSet;
 
-const DEPTS: [&str;7] = ["researcher","freellmapi-light","gemini","codex","claude","vfx-designer","sfx-designer"];
+const DEPTS: [&str;8] = ["researcher","freellmapi-light","gemini","artist","codex","claude","vfx-designer","sfx-designer"];
 const QA: [&str;6] = ["pc-8-10","pc-13-16","pc-18-plus","mobile-8-10","mobile-13-16","mobile-18-plus"];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +32,7 @@ fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
     if m.research_query.is_some(){d.push("researcher");}
     if has(&["summary","summarize","checklist","documentation","error log"]) {d.push("freellmapi-light");}
     if has(&["ui","interface","hud","concept","game design","menu","map design"]) {d.push("gemini");}
+    if has(&["ui","icon","gamepass","game pass","decal","texture","artwork","thumbnail"]) {d.push("artist");}
     if has(&["script","luau","system","mechanic","combat","inventory","bug","code","multiplayer","gameplay"]) {d.push("codex");}
     if has(&["model","animation","rig","blender","mesh","weapon","creature"]) {d.push("claude");}
     if has(&["vfx","particle","aura","beam","slash","visual effect","flame"]) {d.push("vfx-designer");}
@@ -42,6 +43,7 @@ fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
 fn role_scope(a:&str)->&'static str {
     match a {
         "researcher"=>"Find public source evidence and reference links, distinguish suggestions from verified facts.",
+        "artist"=>"Own original UI graphics, game-pass icon and texture art; coordinate with Gemini UI layout, offer asset recipe and request owner approval before upload.",
         "freellmapi-light"=>"Summarize requirements, known facts, missing information and acceptance checklist only. No implementation.",
         "gemini"=>"Own player experience, visual language, UI and creative requirements only; provide interaction and style specifications.",
         "codex"=>"Own Luau architecture, gameplay systems, server authority, interfaces, performance and technical integration only.",
@@ -56,8 +58,8 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
     let d=departments(m)?;
     if let Some(q)=&m.research_query {research::public_query(q)?;}
     let qa:Vec<&'static str>=match m.qa.as_str() {"none"=>vec![],"pair"=>vec![QA[2],QA[5]],"all"=>QA.to_vec(),_=>return Err("qa must be none, pair or all".into())};
-    let limit=m.max_tasks.unwrap_or(if m.full_team {20}else{12});
-    if !(1..=20).contains(&limit){return Err("max_tasks must be 1–20".into());}
+    let limit=m.max_tasks.unwrap_or(if m.full_team {22}else{12});
+    if !(1..=22).contains(&limit){return Err("max_tasks must be 1–22".into());}
     let brief=workflow::redact(&m.brief);
     let mut w:Vec<Work>=vec![];
     let mut add=|agent,phase,body:String,deps:Vec<usize>| {
@@ -87,7 +89,7 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
     let mut outputs=Vec::new();
     // Specialists and the light worker already deliver their proposed design/checklist in the plan.
     // Only selected implementation leads receive a second work task. Claude before integration.
-    for a in ["gemini","claude","codex"] {
+    for a in ["gemini","artist","claude","codex"] {
         if !d.contains(&a){continue;}
         let mut deps=vec![final_plan];
         if let Some((_,i))=plan.iter().rev().find(|x|x.0==a) {if !deps.contains(i){deps.push(*i);}}
@@ -201,7 +203,7 @@ mod tests{
     use super::*;
     #[test] fn full_team_bounded_and_all_present(){
         let m=Mission{brief:"Roblox combat".into(),departments:vec![],full_team:true,research_query:Some("Roblox combat reference".into()),qa:"all".into(),max_tasks:None};
-        let w=build(&m).unwrap();assert!(w.len()<=20);
+        let w=build(&m).unwrap();assert!(w.len()<=22);
         for a in DEPTS.into_iter().chain(QA){assert!(w.iter().any(|t|t.agent==a));}
         for (i,t) in w.iter().enumerate(){assert!(t.deps.iter().all(|d|*d<i));}
     }

@@ -14,3 +14,5 @@ CREATE TABLE IF NOT EXISTS studio_mission_tasks(task_id INTEGER PRIMARY KEY REFE
 CREATE TABLE IF NOT EXISTS research_cache(query_hash TEXT PRIMARY KEY, evidence TEXT NOT NULL, fetched INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS research_usage(day TEXT PRIMARY KEY, requests INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS research_requests(task_id INTEGER PRIMARY KEY REFERENCES tasks(id), requester_task_id INTEGER REFERENCES tasks(id), followup_task_id INTEGER REFERENCES tasks(id));
+
+CREATE TABLE IF NOT EXISTS roblox_uploads(id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id), agent TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, source TEXT NOT NULL, bytes BLOB NOT NULL, digest TEXT NOT NULL, creator TEXT NOT NULL, universe TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', operation TEXT, asset_id TEXT, moderation TEXT, grant_state TEXT NOT NULL DEFAULT 'not_granted', created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);

@@ -30,7 +30,12 @@ with tempfile.TemporaryDirectory() as td:
         assert req('/v1/agents',token='invalid')[0]==401
         assert req('/v1/providers/check',{'provider':'groq'},token=None)[0]==401
         assert req('/v1/providers/check',{'provider':'groq'})[0]==400
-        assert len(req('/v1/agents')[1])==13
+        assert len(req('/v1/agents')[1])==14
+        assert any(a['id']=='artist' and a['role']=='specialist' for a in req('/v1/agents')[1])
+        assert req('/v1/roblox/status',token=None)[0]==401
+        assert req('/v1/roblox/uploads',token=None)[0]==401
+        assert req('/v1/artist/plan',{'brief':'Roblox gamepass icon'},token=None)[0]==401
+        assert req('/v1/roblox/status')[1]['mock'] is True
         assert any(a['id']=='researcher' and a['role']=='specialist' for a in req('/v1/agents')[1])
         assert req('/v1/research/status',token=None)[0]==401
         assert req('/v1/research/requests',{'query':'Roblox R6 rig reference'},token=None)[0]==401
