@@ -418,16 +418,19 @@ pub async fn add_skill(
 }
 
 pub struct ResourceSampler {
+    #[cfg(not(windows))]
     system: sysinfo::System,
+    #[cfg(windows)]
+    cpu_ticks: Option<(u64, u64)>,
+    total_ram: u64,
+    available_ram: u64,
+    cpu_percent: Option<f32>,
     sampled: std::time::Instant,
     threshold: u64,
 }
 
 impl ResourceSampler {
     pub fn new() -> Self {
-        let mut system = sysinfo::System::new();
-        system.refresh_memory();
-        system.refresh_cpu_usage();
         let threshold = env::var("NEXUS_MIN_AVAILABLE_MB")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -435,23 +438,74 @@ impl ResourceSampler {
             .clamp(256, 4096)
             * 1024
             * 1024;
-        Self {
-            system,
+        let mut sample = Self {
+            #[cfg(not(windows))]
+            system: sysinfo::System::new(),
+            #[cfg(windows)]
+            cpu_ticks: None,
+            total_ram: 0,
+            available_ram: 0,
+            cpu_percent: None,
             sampled: std::time::Instant::now(),
             threshold,
-        }
+        };
+        sample.read();
+        sample
     }
 
     fn refresh(&mut self) {
         if self.sampled.elapsed() >= Duration::from_secs(2) {
-            self.system.refresh_memory();
-            self.system.refresh_cpu_usage();
+            self.read();
             self.sampled = std::time::Instant::now();
         }
     }
 
+    #[cfg(not(windows))]
+    fn read(&mut self) {
+        self.system.refresh_memory();
+        self.system.refresh_cpu_usage();
+        self.total_ram = self.system.total_memory();
+        self.available_ram = self.system.available_memory();
+        if self.sampled.elapsed() > Duration::from_secs(1) {
+            self.cpu_percent = Some(self.system.global_cpu_usage());
+        }
+    }
+
+    #[cfg(windows)]
+    fn read(&mut self) {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::{
+            SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+            Threading::GetSystemTimes,
+        };
+        let mut memory = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut memory) } != 0 {
+            self.total_ram = memory.ullTotalPhys;
+            self.available_ram = memory.ullAvailPhys;
+        }
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+            self.cpu_percent = None;
+            return;
+        }
+        let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+        // Windows includes idle time in the cumulative kernel count.
+        let now = (ticks(kernel).saturating_add(ticks(user)), ticks(idle));
+        self.cpu_percent = self.cpu_ticks.replace(now).and_then(|previous| {
+            let total = now.0.checked_sub(previous.0)?;
+            let idle = now.1.checked_sub(previous.1)?;
+            let busy = total.checked_sub(idle)?;
+            (total > 0).then(|| busy as f32 * 100.0 / total as f32)
+        });
+    }
+
     fn low_memory(&self) -> bool {
-        self.system.total_memory() > 0 && self.system.available_memory() < self.threshold
+        self.total_ram > 0 && self.available_ram < self.threshold
     }
 }
 
@@ -468,9 +522,9 @@ pub async fn resources(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Val
     let mut sample = a.resources.lock().map_err(internal)?;
     sample.refresh();
     Ok(Json(json!({
-        "system_ram_bytes":sample.system.total_memory(),
-        "available_ram_bytes":sample.system.available_memory(),
-        "cpu_percent":sample.system.global_cpu_usage(),
+        "system_ram_bytes":sample.total_ram,
+        "available_ram_bytes":sample.available_ram,
+        "cpu_percent":sample.cpu_percent,
         "new_work_paused_for_ram":sample.low_memory(),
         "threshold_bytes":sample.threshold,
         "max_workers":1,"vram_monitoring":false

@@ -62,4 +62,11 @@ Live provider calls, Obsidian application integration, Roblox Studio, real devic
 
 - Cross-built the three Windows x64 release binaries and created `AeStudio-Setup.exe`, a portable ZIP and SHA-256 checksums. The installer bundles the native desktop, backend, launcher, tools, templates and a pinned Python runtime with notices. Checksums and portable archive integrity passed.
 - Windows CI builds the installer from main and runs a silent install, two isolated launcher modes, a bundled Python import check, and a data-preserving silent uninstall before uploading its artifact. The package installs per user. There is no signing certificate configured.
-- A Windows compatibility-layer attempt on this host encountered runtime initialization problems. Native Windows install, actual first launch and uninstall, and the 8 GB RAM and RTX 3050 workload remain release gates. This phase did not publish a public release.
+- Windows resource sampling now uses `GlobalMemoryStatusEx` and `GetSystemTimes` every two seconds at most. CPU percentage becomes available after two samples. The Windows resource smoke test checks CPU range and available physical memory.
+- The generated Windows x64 installer passed silent install to a path with spaces under Wine. The installed launcher started live and mock local workspaces, restarted with its DPAPI-protected key, and ran the bundled Python imports. All three HTTP suites passed against the installed Windows backend under Wine, including the encrypted provider credential check. Silent uninstall removed the app and preserved the vault.
+- Native Windows runner results, production GPU behavior, and performance with Studio, Discord and Chrome on the 8 GB RAM / RTX 3050 target remain release gates. The cloud proxy denied the GitHub Actions status API. A public release has not been published.
+
+## Live local tool verification
+
+- The desktop helper negotiated stdio MCP with the official MCP Filesystem server 2.4.1. It discovered 16 tool schemas, read a file in the disposable project, rejected an out-of-scope read, and blocked a write outside the owner's tool allowlist. Roblox Studio and ForgeGUI schema verification still require those servers.
+- The final Linux verification repeated the actual Blender 4.3.2 generate, inspect, preview and export checks. The Windows HTTP tests use the controlled gateway fixture for account and vision behavior.

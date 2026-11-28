@@ -1,6 +1,6 @@
 """Exercise local integrations in a live backend with a disposable project and vault."""
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -141,7 +141,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ae-operations-") as work, fixture_gateway() as (gateway_port, sent):
         folder = Path(work)
         with live_backend(binary, folder, gateway_port) as (req, env):
-            assert req("/v1/resources")["cpu_percent"] >= 0
+            for _ in range(45):
+                resource = req("/v1/resources")
+                if resource["cpu_percent"] is not None:
+                    break
+                time.sleep(.1)
+            assert 0 <= resource["cpu_percent"] <= 100, resource
+            assert 0 < resource["available_ram_bytes"] <= resource["system_ram_bytes"], resource
             assert req("/v1/queue/pause", {"paused": True})["paused"]
             note = {"id": "movement", "markdown": "Verified collision with [[Traversal]]."}
             saved = req("/v1/memory/verified", note)
@@ -209,8 +215,9 @@ def main():
             assert req(play_route + "/finish", {"report": "Fixture review.", "success": True})["status"] == "awaiting_approval"
             req(play_route + "/vision", dict(payload, screenshot="data:image/png;base64," + captured), status=400)
             assert len(sent) == 1
-            with sqlite3.connect(folder/"nexus.sqlite") as db:
+            with closing(sqlite3.connect(folder/"nexus.sqlite")) as db:
                 secrets = db.execute("SELECT secret FROM provider_connections").fetchall()
+                assert len(secrets) == (1 if os.name == "nt" else 0)
                 assert all(KEY.encode() not in row[0] for row in secrets)
     print("Live local workflow, vault, profiles, external tool exclusion and vision fixture passed")
 
