@@ -141,74 +141,42 @@ impl Studio {
             "Agents",
             "Assign development tasks and monitor the team",
         );
+        let tasks = self.data("tasks");
+        let roster = self.data("agents");
         self.academy_panel(ui);
-        let tasks = items(&self.data("tasks"));
-        let width = ui.available_width();
-        if width >= 900.0 {
-            ui.horizontal_top(|ui| {
-                column(ui, width - 276.0 - 9.0, |ui| self.office(ui, &tasks));
-                column(ui, 276.0, |ui| self.agents_activity(ui, &tasks));
-            });
-        } else {
-            self.office(ui, &tasks);
-        }
-        let cell = (ui.available_width() - 18.0) / 3.0;
-        ui.horizontal_top(|ui| {
-            for (i, (agent, detail)) in LEADS
-                .into_iter()
-                .zip([
-                    "Assets, modeling and worlds",
-                    "Game systems and scripting",
-                    "Visual design and interfaces",
-                ])
-                .enumerate()
-            {
-                column(ui, cell, |ui| {
-                    self.agent_card(ui, i, agent, detail, &tasks, true)
-                });
-            }
-        });
         skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Team, "Specialist departments");
-            ui.label(skin::subtle("On-demand Roblox specialists · shared API budgets and Obsidian knowledge."));
-            for (dept,members) in [
-                ("Engineering", &["performance-engineer","security-engineer"][..]),
-                ("Art & Production", &["artist","vfx-designer","sfx-designer","technical-artist","creative-director"][..]),
-                ("Game Design", &["game-designer","level-designer","economy-designer","narrative-designer"][..]),
-                ("Quality Assurance", &["qa-engineer","release-manager"][..]),
-                ("Research & Support", &["researcher","freellmapi-light"][..]),
-            ] {
-                ui.separator();ui.label(skin::heading(dept,14.0));
-                ui.horizontal_wrapped(|ui|{
-                    for id in members {
-                        if skin::button(ui,Icon::Team,agent_label(id),false).clicked(){self.agent=(*id).into();self.new_task_open=true;}
+            skin::card_title(ui, Icon::Team, "Team activity");
+            for agent in roster.as_array().into_iter().flatten() {
+                let id = txt(agent,"id");
+                let name = agent["name"].as_str().unwrap_or_else(||agent_label(&id));
+                let relevant: Vec<_> = tasks.as_array().into_iter().flatten().filter(|task| task["agent"]==id).collect();
+                let active = relevant.iter().find(|task| matches!(task["status"].as_str(),Some("running"|"external_running"|"cancelling")));
+                let completed = relevant.iter().filter(|task| matches!(task["status"].as_str(), Some("completed"|"approved"))).count();
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(skin::heading(name,14.0));
+                    let label = active.map(|task| status_label(task["status"].as_str().unwrap_or(""))).unwrap_or("Idle");
+                    ui.label(label);
+                    ui.label(skin::subtle(format!("{completed} recent results")));
+                    if let Some(task) = active {
+                        ui.label(skin::subtle(short(task["prompt"].as_str().unwrap_or(""),110)));
+                        if skin::button(ui,Icon::Search,"Inspect",false).clicked() {
+                            self.selected = task["id"].as_i64().unwrap_or_default();
+                            self.workflow_tab = 0;
+                            self.navigate(2);
+                        }
                     }
                 });
             }
         });
-        skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Game, "Playtester roster");
-            ui.label(skin::subtle(
-                "Simulated viewpoints for PC and mobile reviews.",
-            ));
-            ui.horizontal_wrapped(|ui| {
-                for id in TESTERS {
-                    if skin::button(ui, Icon::Game, agent_label(id), false).clicked() {
-                        self.agent = id.into();
-                        self.new_task_open = true;
-                    }
-                }
-            });
-        });
-        self.specialists(ui);
     }
 
-    fn specialists(&mut self, ui: &mut Ui) {
+    pub(super) fn specialists(&mut self, ui: &mut Ui) {
         skin::card(ui, |ui| {
             skin::card_title(ui, Icon::Team, "Specialist profiles");
             for profile in items(&self.data("agents"))
                 .into_iter()
-                .filter(|a| a["role"] == "specialist")
+                .filter(|a| a["lead"].is_string())
             {
                 let id = txt(&profile, "id");
                 let lead = txt(&profile, "lead");
@@ -218,7 +186,7 @@ impl Studio {
                         ui,
                         Icon::Team,
                         &txt(&profile, "name"),
-                        &format!("{} connection · Advisory", agent_label(&lead)),
+                        &format!("Uses {} settings · Advisory", agent_label(&lead)),
                     );
                     if skin::button(ui, Icon::Plus, "Assign", false).clicked() {
                         self.agent = id.clone();
@@ -253,119 +221,6 @@ impl Studio {
                     self.mutate("/v1/agents/profiles", json!({"id":self.profile_id,"name":self.profile_name,"lead":self.profile_lead,"instructions":self.profile_instructions,"skills":skills}));
                 }
             });
-        });
-    }
-
-    fn office(&self, ui: &mut Ui, tasks: &[Value]) {
-        skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Monitor, "Agent office");
-            let (scene, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 209.0), Sense::hover());
-            let p = ui.painter();
-            skin::cover(p, scene, 9.0, &self.metal);
-            p.rect_stroke(
-                scene,
-                9,
-                Stroke::new(1.0_f32, skin::LINE),
-                StrokeKind::Inside,
-            );
-            p.text(
-                scene.center_top() + Vec2::new(0.0, 18.0),
-                Align2::CENTER_TOP,
-                "Ae Studio",
-                skin::font(25.0, true),
-                skin::TEXT,
-            );
-            let time = ui.input(|i| i.time) as f32;
-            let width = scene.width() / 3.0;
-            for (idx, agent) in LEADS.iter().enumerate() {
-                let center = Pos2::new(
-                    scene.left() + width * (idx as f32 + 0.5),
-                    scene.top() + 117.0,
-                );
-                let active = tasks
-                    .iter()
-                    .any(|t| t["agent"] == *agent && t["status"] == "running");
-                let shift = if active && self.animate {
-                    (time * 5.0).sin() * 4.0
-                } else {
-                    0.0
-                };
-                let monitor = Rect::from_center_size(
-                    center + Vec2::new(0.0, -13.0),
-                    Vec2::new((width * 0.75).min(154.0), 76.0),
-                );
-                p.rect(
-                    monitor,
-                    7,
-                    Color32::from_gray(14),
-                    Stroke::new(2.0_f32, Color32::from_gray(59)),
-                    StrokeKind::Inside,
-                );
-                for (offset, length) in
-                    [(-20.0, 32.0_f32), (-11.0, 53.0), (-2.0, 41.0), (7.0, 58.0)]
-                {
-                    let start = Pos2::new(monitor.left() + 11.0, monitor.center().y + offset);
-                    skin::line(
-                        p,
-                        start,
-                        start + Vec2::new(length.min(monitor.width() - 20.0), 0.0),
-                        Color32::from_gray(if active { 91 } else { 40 }),
-                    );
-                }
-                let desk = Rect::from_center_size(
-                    center + Vec2::new(0.0, 48.0),
-                    Vec2::new(width * 0.88, 14.0),
-                );
-                p.add(skin::gradient(desk, 5.0, |pt| {
-                    Color32::from_gray(if pt.y < desk.center().y { 102 } else { 30 })
-                }));
-                skin::sprite(
-                    p,
-                    Rect::from_center_size(
-                        center + Vec2::new(0.0, 19.0 + shift),
-                        Vec2::new(width, 87.0),
-                    ),
-                    &self.sprites[idx],
-                );
-                p.text(
-                    center + Vec2::new(0.0, 65.0),
-                    Align2::CENTER_TOP,
-                    if active { "Working" } else { "Idle" },
-                    skin::font(11.5, false),
-                    if active { skin::GREEN } else { MUTED },
-                );
-            }
-        });
-    }
-
-    fn agents_activity(&mut self, ui: &mut Ui, tasks: &[Value]) {
-        skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Activity, "Team activity");
-            if tasks.is_empty() {
-                skin::empty(
-                    ui,
-                    Icon::Clock,
-                    "No team activity yet",
-                    "Assign a task to a lead to start.",
-                    114.0,
-                );
-            } else {
-                for task in tasks.iter().take(3) {
-                    let owner = txt(task, "agent");
-                    let status = txt(task, "status");
-                    row_heading(
-                        ui,
-                        Icon::Team,
-                        agent_label(&owner),
-                        &short(&txt(task, "prompt"), 35),
-                    );
-                    skin::status(ui, state_color(&status), status_label(&status));
-                }
-            }
-            if skin::button(ui, Icon::Plus, "Assign a task", true).clicked() {
-                self.new_task_open = true;
-            }
         });
     }
 

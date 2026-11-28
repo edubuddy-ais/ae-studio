@@ -183,7 +183,7 @@ fn within(p: &FsPath, base: &FsPath) -> bool {
     }
 }
 async fn health() -> Json<Value> {
-    Json(json!({"status":"ok","version":"0.5.0","mode":"local","workers":1}))
+    Json(json!({"status":"ok","version":"0.5.0","mode":"local","workers":company_worker_limit()}))
 }
 async fn agents(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
@@ -713,7 +713,10 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
 fn valid_gemini_model(model: &str) -> bool {
     model.len() <= 80 && model.starts_with("gemini-") && model.split('.').all(valid_id)
 }
-fn claim(a: &App) -> Result<Option<(i64, NewTask)>, String> {
+fn company_worker_limit() -> usize {
+    if env::var("AE_COMPANY_WORKERS").ok().as_deref() == Some("2") { 2 } else { 1 }
+}
+fn claim(a: &App, workers: usize) -> Result<Option<(i64, NewTask)>, String> {
     let mut db = a.db.lock().map_err(|_| "Database lock failed")?;
     if workflow::is_paused(&db).map_err(|e| e.to_string())?
         || tools_guard::active(&db).map_err(|e| e.to_string())?
@@ -731,8 +734,24 @@ fn claim(a: &App) -> Result<Option<(i64, NewTask)>, String> {
     {
         return Ok(None);
     }
+    let active: usize = db.query_row(
+        "SELECT COUNT(*) FROM tasks WHERE status IN ('running','cancelling')", [], |r| r.get(0),
+    ).map_err(|e|e.to_string())?;
+    if active >= workers { return Ok(None); }
+    // Parallelism is restricted to company advisory work. Native leads and external jobs remain exclusive.
     let tx = db.transaction().map_err(|e| e.to_string())?;
-    let t=tx.query_row("SELECT id,agent,prompt,skills FROM tasks WHERE status='queued' AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks smt JOIN studio_missions sm ON sm.workflow_id=smt.workflow_id WHERE smt.task_id=tasks.id AND NOT ((smt.phase='planning' AND sm.state='planning') OR (smt.phase='delivery' AND sm.state='approved'))) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN studio_mission_metadata mm ON mt.workflow_id=mm.workflow_id WHERE mt.task_id=tasks.id AND mm.start_utc>strftime('%Y-%m-%d %H:%M','now')) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r ON r.workflow_id=mt.workflow_id WHERE mt.task_id=tasks.id AND r.paused=1) AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.requires_id WHERE d.task_id=tasks.id AND p.status NOT IN ('completed','approved')) AND NOT EXISTS(SELECT 1 FROM task_resources r JOIN task_resources q ON r.resource=q.resource JOIN tasks p ON p.id=q.task_id WHERE r.task_id=tasks.id AND p.status='running') ORDER BY id LIMIT 1",[],|r|{let s:String=r.get(3)?;Ok((r.get::<_,i64>(0)?,NewTask{agent:r.get(1)?,prompt:r.get(2)?,skills:serde_json::from_str(&s).unwrap_or_default()}))}).optional().map_err(|e|e.to_string())?;
+    let t=tx.query_row("SELECT id,agent,prompt,skills FROM tasks WHERE status='queued'
+      AND (?1=0 OR (
+        EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id) WHERE mt.task_id=tasks.id)
+        AND agent NOT IN ('claude','codex','gemini','researcher')
+        AND agent NOT LIKE 'pc-%' AND agent NOT LIKE 'mobile-%'
+        AND NOT EXISTS(SELECT 1 FROM tasks active WHERE active.status IN ('running','cancelling') AND (
+            active.agent=tasks.agent OR active.agent IN ('claude','codex','gemini','researcher')
+            OR active.agent LIKE 'pc-%' OR active.agent LIKE 'mobile-%'
+            OR NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id) WHERE mt.task_id=active.id)
+        ))
+      ))
+      AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks smt JOIN studio_missions sm ON sm.workflow_id=smt.workflow_id WHERE smt.task_id=tasks.id AND NOT ((smt.phase='planning' AND sm.state='planning') OR (smt.phase='delivery' AND sm.state='approved'))) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN studio_mission_metadata mm ON mt.workflow_id=mm.workflow_id WHERE mt.task_id=tasks.id AND mm.start_utc>strftime('%Y-%m-%d %H:%M','now')) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r ON r.workflow_id=mt.workflow_id WHERE mt.task_id=tasks.id AND r.paused=1) AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.requires_id WHERE d.task_id=tasks.id AND p.status NOT IN ('completed','approved')) AND NOT EXISTS(SELECT 1 FROM task_resources r JOIN task_resources q ON r.resource=q.resource JOIN tasks p ON p.id=q.task_id WHERE r.task_id=tasks.id AND p.status IN ('running','cancelling')) ORDER BY id LIMIT 1",[active],|r|{let s:String=r.get(3)?;Ok((r.get::<_,i64>(0)?,NewTask{agent:r.get(1)?,prompt:r.get(2)?,skills:serde_json::from_str(&s).unwrap_or_default()}))}).optional().map_err(|e|e.to_string())?;
     if let Some((id, _)) = &t {
         tx.execute("UPDATE tasks SET status='running' WHERE id=?1", [id])
             .map_err(|e| e.to_string())?;
@@ -740,13 +759,13 @@ fn claim(a: &App) -> Result<Option<(i64, NewTask)>, String> {
     tx.commit().map_err(|e| e.to_string())?;
     Ok(t)
 }
-async fn worker(a: App) {
+async fn worker(a: App, workers: usize) {
     loop {
         if workflow::low_memory(&a) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        if let Ok(Some((id, t))) = claim(&a) {
+        if let Ok(Some((id, t))) = claim(&a, workers) {
             let aa = a.clone();
             let tt = NewTask {
                 agent: t.agent.clone(),
@@ -897,7 +916,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         vault_index: Arc::new(Mutex::new(vault::VaultIndex::default())),
         resources: Arc::new(Mutex::new(workflow::ResourceSampler::new())),
     };
-    tokio::spawn(worker(a.clone()));
+    let workers = company_worker_limit();
+    for _ in 0..workers {
+        tokio::spawn(worker(a.clone(),workers));
+    }
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/agents", get(agents))

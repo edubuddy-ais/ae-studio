@@ -335,34 +335,13 @@ impl Studio {
     }
 
     pub(super) fn overview(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            skin::page_title(
-                ui,
-                Icon::Home,
-                "Workspace",
-                "Your development hub for Roblox projects",
-            );
-            if ui.available_width() > 130.0 {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if skin::button(ui, Icon::Plus, "New task", true).clicked() {
-                        self.new_task_open = true;
-                    }
-                });
-            }
-        });
+        skin::page_title(ui, Icon::Team, "Company", "Direct the Roblox development team");
         self.company_chat(ui);
-        let tasks = items(&self.data("tasks"));
-        let width = ui.available_width();
-        if width >= 890.0 {
-            let rail = (width * 0.259).clamp(230.0, 300.0);
-            ui.horizontal_top(|ui| {
-                column(ui, width - rail - 9.0, |ui| self.overview_main(ui, &tasks));
-                column(ui, rail, |ui| self.overview_side(ui, &tasks));
-            });
-        } else {
+        ui.collapsing("Project dashboard", |ui| {
+            let tasks = items(&self.data("tasks"));
             self.overview_main(ui, &tasks);
             self.overview_side(ui, &tasks);
-        }
+        });
     }
 
     fn overview_main(&mut self, ui: &mut Ui, tasks: &[Value]) {
@@ -712,6 +691,7 @@ impl Studio {
             "Manage provider connections and your local workspace",
         );
         self.ai_model_settings(ui);
+        ui.collapsing("Advanced specialist configuration", |ui| self.specialists(ui));
         let width = ui.available_width();
         if width >= 760.0 {
             let left = (width * 0.59).max(425.0);

@@ -4,6 +4,12 @@
 
 Open **Overview → Company chat** and describe the Roblox outcome. Automatic routing selects owners and uses the existing mission queue. **Solo** sends one proposal assignment. **Economy** limits the roster and task count. **Team** runs the relevant department discussion. **Quality** adds relevant review assignments.
 
+Team and Quality can use the configured free reviewer as Project Director. It receives a bounded project summary and returns roles, responsibilities, and prerequisite assignment IDs. The app validates that plan before queueing it and shows the reason when it uses local routing. The director does not change configured provider models or grant tool permissions.
+
+Set `AE_COMPANY_WORKERS=2` in the backend environment to allow two independent company advisory tasks to run together. One worker remains the default. Dependencies and resource locks apply in both configurations. Lead model tasks, playtests, and external tools remain exclusive. When QA identifies a blocking issue in a delivery dependency, a director-planned mission can queue one correction proposal and one recheck within its task budget. The resulting review is advisory evidence.
+
+Use **Agents** for recent task activity and **Settings → Advanced specialist configuration** for custom profiles. Manual task entry remains available under Workflow.
+
 The chat saves each CEO instruction and links it to its mission revision. A follow-up starts a new revision of that conversation and supersedes any unfinished predecessor. Previous records and other missions are retained. Pause stops new assignments for that mission. Stop cancels its outstanding tasks. Approve the current plan and delivery from the chat. Optional CEO decision notes are available to later assignments in the same conversation as reference.
 
 The initial scan records known local project files without executing them. The attachments control accepts up to four project-relative image or text paths. Text excerpts are bounded and credential-redacted. PNG and JPEG previews check the saved file fingerprint. Use **Inspect read-only Studio status** to call compatible, allowlisted status tools. A maintainer can enable that read by default with `AE_COMPANY_STUDIO_STATUS=1` and a trusted `AE_MCP_CONFIG`. The inspection records an observed, blocked or skipped outcome. Gameplay tests and asset changes use their existing controls and approvals.

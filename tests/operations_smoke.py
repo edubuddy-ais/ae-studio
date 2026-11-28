@@ -24,6 +24,7 @@ MODELS = ["fixture-vision"]
 @contextmanager
 def fixture_gateway():
     calls = []
+    parallel_pair = threading.Barrier(2)
 
     class Gateway(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -47,7 +48,8 @@ def fixture_gateway():
             assert self.headers.get("Authorization") == "Bearer " + KEY
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(data)
-            prompt = data["messages"][-1]["content"]
+            raw = data["messages"][-1]["content"]
+            prompt = raw
             if isinstance(prompt, str):
                 prompt = prompt.split("\nTreat reference notes", 1)[0]
             content = {"report": "Fixture output"}
@@ -59,6 +61,18 @@ def fixture_gateway():
             elif isinstance(prompt, str) and "AV discussion 4/4." in prompt:
                 content = {"status": "ready", "cues": [{"kind": "slash", "start": .1,
                            "duration": .3, "gain": .7, "seed": 42}], "handoff": "Fixture cue."}
+            if isinstance(prompt, str) and prompt.startswith("AE_COMPANY_DIRECTOR") and "DirectorParallelFixture" in prompt:
+                content = {"assignments":[
+                    {"agent":"artist","work":"Parallel palette pass","after":[]},
+                    {"agent":"technical-artist","work":"Parallel geometry pass","after":[]},
+                    {"agent":"qa-engineer","work":"Review both proposal branches","after":[0,1]}
+                ]}
+            if isinstance(prompt, str) and "Director assignment: Parallel " in prompt:
+                try:
+                    parallel_pair.wait(timeout=4)
+                except threading.BrokenBarrierError:
+                    self.send_error(503)
+                    return
             response = json.dumps(content)
             if isinstance(prompt, str) and "silver badge" in prompt and "Discuss interfaces" in prompt:
                 response += "\nAE_ASSISTANCE "+json.dumps({
@@ -68,6 +82,11 @@ def fixture_gateway():
                 response += "\nAE_ASSISTANCE "+json.dumps({
                     "expertise":"qa-engineer","reason":"Loop prevention test",
                     "context":"Resource scope","deliverable":"Additional advice","estimated_requests":1})
+            if isinstance(raw, str) and raw.startswith("Role: qa-engineer.") and "DirectorParallelFixture" in raw and "Review the supplied implementation" in prompt:
+                import re
+                prior = re.search(r"\nartist task (\d+):", raw)
+                if prior:
+                    response += "\nAE_QA_REVISION "+json.dumps({"task":int(prior.group(1)),"finding":"Add palette contrast criteria"})
             self.send_json({"choices": [{"message": {"content": response}}]})
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
@@ -89,7 +108,7 @@ def live_backend(binary, folder, gateway_port):
     env = dict(os.environ, NEXUS_DATA=str(folder), NEXUS_PORT=str(port), NEXUS_MOCK="0",
                NEXUS_PROJECT=str(folder/"project"), NEXUS_VAULT=str(folder/"vault"),
                NEXUS_KNOWLEDGE=str(folder/"knowledge"), NEXUS_FREELLMAPI_PORT=str(gateway_port),
-               NEXUS_DAILY_REQUESTS="18", NEXUS_ENABLE_CLI="0",
+               NEXUS_DAILY_REQUESTS="40", NEXUS_ENABLE_CLI="0", AE_COMPANY_WORKERS="2",
                ROBLOX_API_KEY="test-fixture-no-external-use", AE_ROBLOX_USER_ID="101",
                AE_ROBLOX_UNIVERSE_ID="202")
     for name in ("GROQ_API_KEY", "FREELLMAPI_API_KEY", "GEMINI_API_KEY"):
@@ -319,6 +338,30 @@ def check_company_chat(req, folder, calls):
 
 
 
+def check_project_director(req):
+    policy = req("/v1/settings/ai")["policy"]
+    policy["caps"]["freellmapi"]["daily"] = 40
+    req("/v1/settings/ai",policy)
+    req("/v1/queue/pause",{"paused":False})
+    sent = req("/v1/company/chat",{"instruction":"DirectorParallelFixture improve visuals"},status=202)
+    path = f"/v1/company/chat/{sent['thread']}"
+    ready = wait_until(req,path,lambda state:state["plan_ready"])
+    assert ready["context"]["director"]["status"] == "model_plan",ready
+    plan = ready["tasks"]
+    assert [task["agent"] for task in plan[:3]] == ["artist","technical-artist","qa-engineer"]
+    assert plan[0]["depends_on"] == plan[1]["depends_on"] == []
+    assert set(plan[2]["depends_on"]) == {plan[0]["id"],plan[1]["id"]}
+    decision = f"/v1/studio/missions/{sent['workflow']}/decision"
+    req(decision,{"phase":"plan","decision":"approve","snapshot_hash":ready["plan_hash"]})
+    ready = wait_until(req,path,lambda state:state["delivery_ready"])
+    correction,recheck = ready["tasks"][-2:]
+    assert len(ready["tasks"]) == len(plan)+2,ready
+    assert correction["agent"]=="artist" and recheck["agent"]=="qa-engineer"
+    assert correction["id"] in recheck["depends_on"]
+    req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":ready["delivery_hash"]})
+    assert req(path)["stage"] == "accepted_advisory"
+    print("Project Director produced an actual fixture DAG, parallel specialists overlapped, and QA queued one correction and recheck")
+
 def check_checkpoints(req, folder):
     project = folder / "project"
     scripts = project / "src"
@@ -467,6 +510,7 @@ def main():
                 assert all(KEY.encode() not in row[0] for row in secrets)
             check_collaboration(req, folder)
             check_company_chat(req, folder, sent)
+            check_project_director(req)
     print("Live local workflow, vault, profiles, external tool exclusion and vision fixture passed")
 
 

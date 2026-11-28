@@ -380,6 +380,9 @@ pub fn finish(
     .map_err(internal)?;
     if status == "completed" && !external && !a.mock {
         company_chat::queue_assistance(&tx, id, &result)?;
+        if task.agent == "qa-engineer" {
+            company_chat::queue_quality_revision(&tx,id,&result)?;
+        }
     }
     tx.commit().map_err(internal)?;
     Ok(status.to_string())

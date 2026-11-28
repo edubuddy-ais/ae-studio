@@ -215,6 +215,20 @@ impl Studio {
             }
         }
         let context = &detail["context"];
+        match context["director"]["status"].as_str() {
+            Some("model_plan") => {
+                ui.label(skin::subtle("Project Director · Model plan validated"));
+            }
+            Some("local_routing") => {
+                let reason = txt(&context["director"], "detail");
+                ui.label(skin::subtle(if reason.is_empty() {
+                    "Local delegation".into()
+                } else {
+                    format!("Local delegation · {reason}")
+                }));
+            }
+            _ => {}
+        }
         ui.collapsing("Project evidence and references", |ui| {
             ui.label(format!(
                 "{} supported local files observed",
@@ -302,7 +316,10 @@ impl Studio {
                                 ui.label(
                                     result
                                         .lines()
-                                        .filter(|line| !line.starts_with("AE_ASSISTANCE "))
+                                        .filter(|line| {
+                                            !line.starts_with("AE_ASSISTANCE ")
+                                                && !line.starts_with("AE_QA_REVISION ")
+                                        })
                                         .collect::<Vec<_>>()
                                         .join("\n"),
                                 );

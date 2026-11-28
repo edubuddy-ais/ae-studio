@@ -38,3 +38,10 @@ CREATE TABLE IF NOT EXISTS provider_connections(provider TEXT PRIMARY KEY, model
 CREATE TABLE IF NOT EXISTS agent_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, lead TEXT NOT NULL, instructions TEXT NOT NULL, skills TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS project_checkpoints(id INTEGER PRIMARY KEY, label TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS checkpoint_files(checkpoint_id INTEGER NOT NULL REFERENCES project_checkpoints(id), name TEXT NOT NULL, content TEXT NOT NULL, PRIMARY KEY(checkpoint_id,name));
+
+CREATE TABLE IF NOT EXISTS company_quality_revision (
+    workflow_id INTEGER PRIMARY KEY REFERENCES studio_missions(workflow_id),
+    review INTEGER NOT NULL REFERENCES tasks(id),
+    correction INTEGER NOT NULL REFERENCES tasks(id),
+    recheck INTEGER NOT NULL REFERENCES tasks(id)
+);
