@@ -28,10 +28,34 @@ jobs:
       - if: runner.os != 'Windows'
         run: python tests/gateway_smoke.py target/release/nexus-backend
       - if: runner.os == 'Windows'
+        run: python tests/operations_smoke.py target/release/nexus-backend.exe
+      - if: runner.os != 'Windows'
+        run: python tests/operations_smoke.py target/release/nexus-backend
+      - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: ae-studio-windows-test-binaries
           path: |
             target/release/ae-studio.exe
             target/release/nexus-backend.exe
+          if-no-files-found: error
+      - if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        name: Build and verify standalone Windows installer
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path $nsis)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          }
+          cargo metadata --locked --features desktop --filter-platform x86_64-pc-windows-msvc --format-version 1 > "$env:RUNNER_TEMP/ae-metadata.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read package license metadata' }
+          python packaging/build_windows.py --binaries target/release --metadata "$env:RUNNER_TEMP/ae-metadata.json" --makensis "$nsis" --output dist
+          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+          ./tests/install_smoke.ps1 -Installer dist/AeStudio-Setup.exe
+      - if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AeStudio-Windows-x64
+          path: dist/
           if-no-files-found: error
