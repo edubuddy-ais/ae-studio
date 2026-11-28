@@ -244,6 +244,15 @@ pub fn retrieve(a: &App, id: i64, t: &NewTask) -> Result<String, String> {
         }
         note
     }));
+    // The owner-provided vault is the primary shared Roblox reference source.
+    // Supplement task hits with at most two role-specific references, deduplicated by path.
+    if let Some(query)=departments::vault_query(&t.agent){
+        let mut added=0;
+        for note in search_vault(&a.vault,query){
+            if notes.iter().any(|n|n["path"]==note["path"]){continue;}
+            notes.push(note);added+=1;if added>=2{break;}
+        }
+    }
     let prior = match studio_company::handoffs(a,id)? {
         Some(s) => s,
         None => prior_context(a,id)?,

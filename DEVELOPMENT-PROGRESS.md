@@ -40,3 +40,6 @@ The Linux release build, eight Rust tests, eleven Python fixture tests, and both
 6. Package and test the portable build and `AeStudio-Setup.exe` on clean Windows. Check first launch, updates, crash recovery, and uninstall. Publish only after the release gates are verified and the owner approves.
 
 Live provider calls, Obsidian application integration, Roblox Studio, real device behavior, Windows installation, and public release remain unverified. The mock workflow uses local Markdown files and does not require an Obsidian process.
+
+## Expanded company roster (source update)
+- Added ten on-demand specialists, 24 agents total. Role-specific prompts, shared Obsidian reference retrieval, free route budgets, focused Company Mode allocation, post-proposal quality review, native roster and tests updated. Full-team plan up to 36 tasks, still one worker and existing API caps. No new API required. QA, performance, security and release review supplied evidence; no new autonomous test/edit/publish tool privileges. Rust/Windows/live tests pending in this environment.

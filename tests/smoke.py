@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory() as td:
         assert req('/v1/settings/ai')[1]['policy']==policy
         invalid=dict(policy,claude={'model':'--unsafe','effort':'high'})
         assert req('/v1/settings/ai',invalid)[0]==400
-        assert len(req('/v1/agents')[1])==14
+        assert len(req('/v1/agents')[1])==24
+        assert set(["game-designer","qa-engineer","performance-engineer","level-designer","security-engineer","technical-artist","economy-designer","creative-director","narrative-designer","release-manager"]) <= {a['id'] for a in req('/v1/agents')[1] if a['role']=='specialist'}
         assert any(a['id']=='artist' and a['role']=='specialist' for a in req('/v1/agents')[1])
         assert req('/v1/roblox/status',token=None)[0]==401
         assert req('/v1/roblox/uploads',token=None)[0]==401

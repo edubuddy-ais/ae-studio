@@ -168,6 +168,24 @@ impl Studio {
             }
         });
         skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Team, "Specialist departments");
+            ui.label(skin::subtle("On-demand Roblox specialists · shared API budgets and Obsidian knowledge."));
+            for (dept,members) in [
+                ("Engineering", &["performance-engineer","security-engineer"][..]),
+                ("Art & Production", &["artist","vfx-designer","sfx-designer","technical-artist","creative-director"][..]),
+                ("Game Design", &["game-designer","level-designer","economy-designer","narrative-designer"][..]),
+                ("Quality Assurance", &["qa-engineer","release-manager"][..]),
+                ("Research & Support", &["researcher","freellmapi-light"][..]),
+            ] {
+                ui.separator();ui.label(skin::heading(dept,14.0));
+                ui.horizontal_wrapped(|ui|{
+                    for id in members {
+                        if skin::button(ui,Icon::Team,agent_label(id),false).clicked(){self.agent=(*id).into();self.new_task_open=true;}
+                    }
+                });
+            }
+        });
+        skin::card(ui, |ui| {
             skin::card_title(ui, Icon::Game, "Playtester roster");
             ui.label(skin::subtle(
                 "Simulated viewpoints for PC and mobile reviews.",

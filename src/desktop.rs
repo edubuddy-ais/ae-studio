@@ -26,6 +26,7 @@ const PAGES: [&str; 8] = [
     "Settings",
 ];
 const LEADS: [&str; 3] = ["claude", "codex", "gemini"];
+const SPECIALISTS: [&str;15] = ["freellmapi-light","vfx-designer","sfx-designer","researcher","artist","game-designer","qa-engineer","performance-engineer","level-designer","security-engineer","technical-artist","economy-designer","creative-director","narrative-designer","release-manager"];
 const TESTERS: [&str; 6] = [
     "pc-8-10",
     "pc-13-16",
@@ -382,6 +383,7 @@ impl Studio {
                     ui.selectable_value(value, a.into(), agent_label(a));
                 }
                 if all {
+                    for a in SPECIALISTS { ui.selectable_value(value,a.into(),agent_label(a)); }
                     for a in TESTERS {
                         ui.selectable_value(value, a.into(), agent_label(a));
                     }

@@ -84,7 +84,8 @@ fn select(query: &str, agent: &str) -> Vec<&'static Skill> {
         }).sum();
         // Always include a VFX performance baseline for the specialist, even for short creative prompts.
         let baseline = (agent == "vfx-designer" && s.id == "vfx-budget") || (agent == "sfx-designer" && s.id == "sfx-mixing");
-        if score == 0 && !baseline && !(agent == "vfx-designer" && s.category == "vfx") && !(agent == "sfx-designer" && s.category == "sfx") { return None; }
+        let dept=crate::departments::category(agent,s.category);
+        if score == 0 && !baseline && !dept && !(agent == "vfx-designer" && s.category == "vfx") && !(agent == "sfx-designer" && s.category == "sfx") { return None; }
         let affinity = match agent {
             "vfx-designer" if s.category == "vfx" => 3,
             "sfx-designer" if s.category == "sfx" => 3,
@@ -93,7 +94,7 @@ fn select(query: &str, agent: &str) -> Vec<&'static Skill> {
             "gemini" if matches!(s.category, "ui" | "engine" | "gameplay") => 1,
             _ => 0,
         };
-        Some((score * 2 + affinity + if baseline { 1000 } else { 0 }, s))
+        Some((score * 2 + affinity + if dept {3}else{0} + if baseline { 1000 } else { 0 }, s))
     }).collect::<Vec<_>>();
     ranked.sort_by(|a,b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(b.1.id)));
     ranked.into_iter().take(4).map(|(_,s)|s).collect()

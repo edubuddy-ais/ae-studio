@@ -2,7 +2,9 @@
 use super::*;
 use std::collections::HashSet;
 
-const DEPTS: [&str;8] = ["researcher","freellmapi-light","gemini","artist","codex","claude","vfx-designer","sfx-designer"];
+const DEPTS: [&str;18] = ["researcher","freellmapi-light","game-designer","economy-designer","narrative-designer","creative-director","level-designer","gemini","artist","technical-artist","vfx-designer","sfx-designer","claude","codex","security-engineer","performance-engineer","qa-engineer","release-manager"];
+const REVIEW: [&str;4]=["security-engineer","performance-engineer","qa-engineer","release-manager"];
+fn task_limit(m:&Mission)->usize{m.max_tasks.unwrap_or(if m.full_team{36}else{12})}
 const QA: [&str;6] = ["pc-8-10","pc-13-16","pc-18-plus","mobile-8-10","mobile-13-16","mobile-18-plus"];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,10 +39,12 @@ fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
     if has(&["model","animation","rig","blender","mesh","weapon","creature"]) {d.push("claude");}
     if has(&["vfx","particle","aura","beam","slash","visual effect","flame"]) {d.push("vfx-designer");}
     if has(&["sfx","sound","audio","whoosh","impact sound"]) {d.push("sfx-designer");}
+    d.extend(departments::suggest(&q));
     if d.is_empty(){d.push("codex");}
-    Ok(d)
+    Ok(DEPTS.iter().copied().filter(|a|d.contains(a)).collect())
 }
 fn role_scope(a:&str)->&'static str {
+    if let Some(s)=departments::scope(a){return s;}
     match a {
         "researcher"=>"Find public source evidence and reference links, distinguish suggestions from verified facts.",
         "artist"=>"Own original UI graphics, game-pass icon and texture art; coordinate with Gemini UI layout, offer asset recipe and request owner approval before upload.",
@@ -58,8 +62,8 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
     let d=departments(m)?;
     if let Some(q)=&m.research_query {research::public_query(q)?;}
     let qa:Vec<&'static str>=match m.qa.as_str() {"none"=>vec![],"pair"=>vec![QA[2],QA[5]],"all"=>QA.to_vec(),_=>return Err("qa must be none, pair or all".into())};
-    let limit=m.max_tasks.unwrap_or(if m.full_team {22}else{12});
-    if !(1..=22).contains(&limit){return Err("max_tasks must be 1–22".into());}
+    let limit=task_limit(m);
+    if !(1..=36).contains(&limit){return Err("max_tasks must be 1–36".into());}
     let brief=workflow::redact(&m.brief);
     let mut w:Vec<Work>=vec![];
     let mut add=|agent,phase,body:String,deps:Vec<usize>| {
@@ -97,6 +101,16 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
         let i=add(a,"delivery",format!("{} The boss approved the shared plan. Produce concrete implementation proposals, asset specifications or code snippets within your assignment; do not redo another department. Give exact integration handoff, acceptance checks and unverified assumptions. No live tools or claims of executed edits.",role_scope(a)),deps);
         outputs.push(i);
     }
+    // Selected quality specialists review actual available handoffs in delivery order.
+    // They never depend on simulated tester approval or imply that real tests ran.
+    for a in REVIEW {
+        if !d.contains(&a){continue;}
+        let mut deps=vec![final_plan];
+        deps.extend(outputs.iter().copied());
+        if let Some((_,i))=plan.iter().find(|x|x.0==a){if !deps.contains(i){deps.push(*i);}}
+        let i=add(a,"delivery",format!("{} Review the supplied implementation and prior quality handoffs. Explicitly distinguish observed evidence, untested proposals and blockers; no live test, edits or publication. Include a concise verdict: ready for owner review, needs fixes, or evidence missing.",role_scope(a)),deps);
+        outputs.push(i);
+    }
     for a in qa {
         let mut deps=vec![final_plan];deps.extend(outputs.iter().copied());
         add(a,"delivery","Review the approved plan and supplied implementation handoffs from your simulated device/age perspective. Report reproducible checks, risks, and what needs actual in-Studio testing. Do not invent gameplay or modify anything.".into(),deps);
@@ -115,7 +129,7 @@ pub async fn create(State(a):State<App>,h:HeaderMap,Json(m):Json<Mission>)->Resu
     if queued+count as i64>40{return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"Queue capacity exceeded".into()));}
     tx.execute("INSERT INTO workflows(title) VALUES('Owner-directed Roblox studio mission')",[]).map_err(internal)?;
     let wid=tx.last_insert_rowid();
-    tx.execute("INSERT INTO studio_missions(workflow_id,brief,task_limit) VALUES(?1,?2,?3)",params![wid,workflow::redact(&m.brief),m.max_tasks.unwrap_or(if m.full_team{20}else{12}) as i64]).map_err(internal)?;
+    tx.execute("INSERT INTO studio_missions(workflow_id,brief,task_limit) VALUES(?1,?2,?3)",params![wid,workflow::redact(&m.brief),task_limit(&m) as i64]).map_err(internal)?;
     let mut ids:Vec<i64>=vec![];
     for t in work {
         tx.execute("INSERT INTO tasks(agent,prompt,skills) VALUES(?1,?2,'[]')",params![t.agent,t.prompt]).map_err(internal)?;
@@ -203,9 +217,13 @@ mod tests{
     use super::*;
     #[test] fn full_team_bounded_and_all_present(){
         let m=Mission{brief:"Roblox combat".into(),departments:vec![],full_team:true,research_query:Some("Roblox combat reference".into()),qa:"all".into(),max_tasks:None};
-        let w=build(&m).unwrap();assert!(w.len()<=22);
+        let w=build(&m).unwrap();assert!(w.len()<=36);
         for a in DEPTS.into_iter().chain(QA){assert!(w.iter().any(|t|t.agent==a));}
         for (i,t) in w.iter().enumerate(){assert!(t.deps.iter().all(|d|*d<i));}
+    }
+    #[test] fn specialist_review_order(){
+        let m=Mission{brief:"Roblox combat".into(),departments:vec!["codex".into(),"qa-engineer".into(),"release-manager".into()],full_team:false,research_query:None,qa:"none".into(),max_tasks:None};
+        let w=build(&m).unwrap();let code=w.iter().position(|t|t.agent=="codex"&&t.phase=="delivery").unwrap();let qa=w.iter().position(|t|t.agent=="qa-engineer"&&t.phase=="delivery").unwrap();let release=w.iter().position(|t|t.agent=="release-manager"&&t.phase=="delivery").unwrap();assert!(w[qa].deps.contains(&code));assert!(w[release].deps.contains(&qa));
     }
     #[test] fn focused_and_budget(){
         let mut m=Mission{brief:"Roblox inventory".into(),departments:vec!["codex".into()],full_team:false,research_query:None,qa:"none".into(),max_tasks:None};
