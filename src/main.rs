@@ -1,3 +1,4 @@
+mod ai_gateway;
 mod assets;
 mod core_knowledge;
 mod extension;
@@ -525,6 +526,7 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
             .unwrap_or_else(|_| "freellmapi".into())
             .as_str()
         {
+            "ae" => ai_gateway::review(a, &prompt).await,
             "groq" => groq_review(a, &prompt).await,
             "freellmapi" => free_review(a, &prompt).await,
             _ => Err("Unknown reviewer route".into()),
@@ -791,6 +793,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/agents", get(agents))
+        .route("/v1/models", get(ai_gateway::models))
+        .route("/v1/chat/completions", post(ai_gateway::chat))
+        .route("/v1/ai-gateway/status", get(ai_gateway::status))
         .route("/v1/providers", get(providers))
         .route("/v1/providers/check", post(providers::check))
         .route("/v1/tasks", get(tasks).post(create_task))
