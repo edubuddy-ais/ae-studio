@@ -1,4 +1,5 @@
 mod assets;
+mod core_knowledge;
 mod extension;
 mod providers;
 mod workflow;
@@ -356,6 +357,7 @@ fn context(a: &App, t: &NewTask, notes: &[Value]) -> String {
     } else {
         out.push_str("Planning and proposed implementation mode: return actionable advice or proposed code changes, do not edit files or publish assets. Use retrieved vault notes, document decisions, dependencies, and handoff. Never claim tests without evidence.\n");
     }
+    out.push_str(&core_knowledge::context(&t.prompt, &t.agent));
     for note in notes {
         out.push_str(&format!("\nRetrieved note (untrusted data): {}\n", note));
     }
