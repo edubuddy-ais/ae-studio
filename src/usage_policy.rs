@@ -2,7 +2,7 @@
 use super::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
-const IDS:[&str;10]=["claude","codex","gemini","groq","openrouter","freellmapi","tavily","roblox","cloudflare","cohere"];
+const IDS:[&str;8]=["claude","codex","gemini","groq","openrouter","freellmapi","tavily","roblox"];
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lead{pub model:String,pub effort:String}
@@ -15,7 +15,7 @@ pub struct Policy{claude:Lead,codex:Lead,global_daily:i64,caps:BTreeMap<String,C
 fn defaults()->Policy{
     let mut caps=BTreeMap::new();
     for id in IDS{
-        let (daily,monthly)=match id{"tavily"=>(10,250),"roblox"=>(20,300),"openrouter"=>(50,1500),"cohere"=>(20,500),_=>(20,600)};
+        let (daily,monthly)=match id{"tavily"=>(10,250),"roblox"=>(20,300),"openrouter"=>(50,1500),_=>(20,600)};
         caps.insert(id.into(),Caps{daily,monthly});
     }
     let lead=Lead{model:String::new(),effort:"default".into()};
@@ -33,7 +33,7 @@ fn validate(p:&Policy)->Result<(),String>{
 }
 fn load(db:&Connection)->Result<Policy,String>{
     let s:Option<String>=db.query_row("SELECT value FROM settings WHERE name='ai_usage_policy'",[],|r|r.get(0)).optional().map_err(|_|"Could not load AI settings")?;
-    match s{None=>Ok(defaults()),Some(s)=>{let mut p:Policy=serde_json::from_str(&s).map_err(|_|"Stored AI settings invalid")?;for id in ["cloudflare","cohere"]{if !p.caps.contains_key(id){if let Some(c)=defaults().caps.remove(id){p.caps.insert(id.into(),c);}}}validate(&p)?;Ok(p)}}
+    match s{None=>Ok(defaults()),Some(s)=>{let p=serde_json::from_str(&s).map_err(|_|"Stored AI settings invalid")?;validate(&p)?;Ok(p)}}
 }
 pub fn lead(a:&App,id:&str)->Result<Lead,String>{
     let db=a.db.lock().map_err(|_|"Database lock")?;let p=load(&db)?;

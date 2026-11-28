@@ -21,6 +21,3 @@
 # $env:ROBLOX_API_KEY=Read-Host 'Roblox Open Cloud key' -MaskInput
 # $env:AE_BLENDER_EXE='C:\Program Files\Blender Foundation\Blender 4.5\blender.exe'
 # $env:NEXUS_DAILY_REQUESTS='20'
-
-# Optional Cloudflare Workers AI: run .\Set-CloudflareKey.ps1 once, then .\Launch-AeStudio.ps1 -Live -Cloudflare.
-# Keep paid billing disabled; the launcher uses the saved Windows-user-encrypted token.

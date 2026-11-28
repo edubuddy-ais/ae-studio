@@ -268,8 +268,6 @@ pub fn redact(s: &str) -> String {
         "ANTHROPIC_API_KEY",
         "OPENROUTER_API_KEY",
         "ROBLOX_API_KEY",
-        "CLOUDFLARE_API_TOKEN",
-        "COHERE_API_KEY",
         "AE_LOCAL_API_KEY",
         "TAVILY_API_KEY",
     ];

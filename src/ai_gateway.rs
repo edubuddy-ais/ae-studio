@@ -11,19 +11,17 @@ const ROUTE: &str = "ae";
 static COOLDOWNS: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Provider { Groq, OpenRouter, Gemini, Cloudflare, Cohere }
+enum Provider { Groq, OpenRouter, Gemini }
 
 impl Provider {
     fn name(self) -> &'static str {
-        match self { Self::Groq => "groq", Self::OpenRouter => "openrouter", Self::Gemini => "gemini", Self::Cloudflare => "cloudflare", Self::Cohere => "cohere" }
+        match self { Self::Groq => "groq", Self::OpenRouter => "openrouter", Self::Gemini => "gemini" }
     }
     fn confirmed(self) -> bool {
         let name = match self {
             Self::Groq => "NEXUS_GROQ_FREE_ONLY_CONFIRMED",
             Self::OpenRouter => "AE_OPENROUTER_FREE_ONLY_CONFIRMED",
             Self::Gemini => "AE_GEMINI_FREE_ONLY_CONFIRMED",
-            Self::Cloudflare => "AE_CLOUDFLARE_FREE_ONLY_CONFIRMED",
-            Self::Cohere => "AE_COHERE_EVALUATION_ONLY_CONFIRMED",
         };
         env::var(name).ok().as_deref() == Some("1")
     }
@@ -33,22 +31,15 @@ impl Provider {
             Self::Groq => ("GROQ_API_KEY", "gsk_", env::var("NEXUS_GROQ_MODEL").unwrap_or_else(|_| "openai/gpt-oss-120b".into())),
             Self::OpenRouter => ("OPENROUTER_API_KEY", "sk-or-", "openrouter/free".into()),
             Self::Gemini => ("GEMINI_API_KEY", "AIza", env::var("NEXUS_GEMINI_MODEL").ok()?),
-            Self::Cloudflare => ("CLOUDFLARE_API_TOKEN", "", "@cf/meta/llama-3.1-8b-instruct-fp8".into()),
-            Self::Cohere => ("COHERE_API_KEY", "", "command-a-plus-05-2026".into()),
         };
         let key = env::var(key_name).ok()?;
         if !key.starts_with(prefix) || !(12..=512).contains(&key.len())
             || !key.bytes().all(|b| b.is_ascii_graphic()) { return None; }
-        if self == Self::Cloudflare { cloudflare_account()?; }
-        if self != Self::Cloudflare && !model_id(&model) || (self == Self::Gemini && !valid_gemini_model(&model)) { return None; }
+        if !model_id(&model) || (self == Self::Gemini && !valid_gemini_model(&model)) { return None; }
         Some((key, model))
     }
 }
-const ORDER: [Provider; 5] = [Provider::Groq, Provider::OpenRouter, Provider::Gemini, Provider::Cloudflare, Provider::Cohere];
-const ECONOMY_ORDER: [Provider; 5] = [Provider::Cloudflare, Provider::Cohere, Provider::Groq, Provider::OpenRouter, Provider::Gemini];
-fn cloudflare_account() -> Option<String> {
-    env::var("CLOUDFLARE_ACCOUNT_ID").ok().filter(|s| s.len()==32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-}
+const ORDER: [Provider; 3] = [Provider::Groq, Provider::OpenRouter, Provider::Gemini];
 
 fn model_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 160 && !s.contains("..") &&
@@ -73,20 +64,16 @@ fn gateway_policy() -> String {
     format!("{} You are an advisory Roblox reviewer, not an autonomous tool executor. Never assert that an actual playtest or edit occurred without evidence.", core_knowledge::SCOPE)
 }
 
-fn request(client: &reqwest::Client, p: Provider, key: &str, model: &str, prompt: &str, limit:u64) -> Result<reqwest::RequestBuilder,String> {
+fn request(client: &reqwest::Client, p: Provider, key: &str, model: &str, prompt: &str) -> reqwest::RequestBuilder {
     let policy = gateway_policy();
-    Ok(match p {
+    match p {
         Provider::Groq => client.post("https://api.groq.com/openai/v1/chat/completions")
-            .bearer_auth(key).json(&json!({"model":model,"messages":[{"role":"system","content":policy},{"role":"user","content":prompt}],"max_completion_tokens":limit,"stream":false})),
+            .bearer_auth(key).json(&json!({"model":model,"messages":[{"role":"system","content":policy},{"role":"user","content":prompt}],"max_completion_tokens":LIMIT,"stream":false})),
         Provider::OpenRouter => client.post("https://openrouter.ai/api/v1/chat/completions")
-            .bearer_auth(key).json(&json!({"model":"openrouter/free","messages":[{"role":"system","content":policy},{"role":"user","content":prompt}],"max_tokens":limit,"stream":false,"provider":{"max_price":{"prompt":0,"completion":0,"request":0}}})),
+            .bearer_auth(key).json(&json!({"model":"openrouter/free","messages":[{"role":"system","content":policy},{"role":"user","content":prompt}],"max_tokens":LIMIT,"stream":false,"provider":{"max_price":{"prompt":0,"completion":0,"request":0}}})),
         Provider::Gemini => client.post(format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"))
-            .header("x-goog-api-key",key).json(&json!({"systemInstruction":{"parts":[{"text":policy}]},"contents":[{"role":"user","parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":limit}})),
-        Provider::Cloudflare => client.post(format!("https://api.cloudflare.com/client/v4/accounts/{}/ai/v1/chat/completions",cloudflare_account().ok_or("Cloudflare account ID missing")?))
-            .bearer_auth(key).json(&json!({"model":model,"messages":[{"role":"system","content":policy},{"role":"user","content":prompt}],"max_tokens":limit,"stream":false})),
-        Provider::Cohere => client.post("https://api.cohere.com/v2/chat")
-            .bearer_auth(key).json(&json!({"model":model,"messages":[{"role":"system","content":policy},{"role":"user","content":prompt}],"max_tokens":limit,"stream":false})),
-    })
+            .header("x-goog-api-key",key).json(&json!({"systemInstruction":{"parts":[{"text":policy}]},"contents":[{"role":"user","parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":LIMIT}})),
+    }
 }
 
 fn extract(p: Provider, v: &Value) -> Option<String> {
@@ -94,34 +81,25 @@ fn extract(p: Provider, v: &Value) -> Option<String> {
         Provider::Gemini => v.pointer("/candidates/0/content/parts")?.as_array()?
             .iter().filter(|part| part["thought"].as_bool() != Some(true))
             .filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"),
-        Provider::Cohere => v.pointer("/message/content")?.as_array()?.iter().filter(|p|p["type"].as_str()==Some("text")).filter_map(|p|p["text"].as_str()).collect::<Vec<_>>().join("\n"),
         _ => v.pointer("/choices/0/message/content")?.as_str()?.to_owned(),
     };
     if text.trim().is_empty() { None } else { Some(chars(&text,16000)) }
 }
 
 pub async fn review(a: &App, prompt: &str) -> Result<String,String> {
-    routed(a,prompt,false).await
-}
-pub async fn economy(a:&App,prompt:&str)->Result<String,String>{routed(a,prompt,true).await}
-async fn routed(a:&App,prompt:&str,economy:bool)->Result<String,String>{
     if a.mock { return Err("Gateway inference is disabled in mock mode".into()); }
     let client = reqwest::Client::builder().no_proxy()
         .redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(35))
         .build().map_err(|_| "Gateway client initialization failed")?;
     let mut attempted = false;
-    let order=if economy{ECONOMY_ORDER}else{ORDER};
-    let limit=if economy{768}else{LIMIT};
-    let mut attempts=0;
-    for p in order {
-        if attempts>=3{break;}
+    for p in ORDER {
         let Some((key,model)) = p.config() else { continue; };
         if cooling(p) { continue; }
         // Count every actual upstream attempt, including rate-limit responses.
         if !usage_policy::eligible(a,p.name())? {continue;}
         budget(a,p.name())?;
-        attempted = true; attempts+=1;
-        let mut r = request(&client,p,&key,&model,prompt,limit)?.send().await
+        attempted = true;
+        let mut r = request(&client,p,&key,&model,prompt).send().await
             .map_err(|_| format!("{} request failed; no automatic retry of uncertain delivery",p.name()))?;
         if retryable(r.status().as_u16()) { cool(p); continue; }
         if !r.status().is_success() {
@@ -254,12 +232,6 @@ mod tests {
         let mut c = make("user","Roblox animation");
         c.model = "paid-model".into(); assert!(task_prompt(&c).is_err());
         c.model = ALIAS.into(); c.stream = true; assert!(task_prompt(&c).is_err());
-    }
-    #[test] fn economy_and_cohere_text() {
-        assert_eq!(ECONOMY_ORDER[0],Provider::Cloudflare);
-        assert_eq!(ECONOMY_ORDER[1],Provider::Cohere);
-        let v=json!({"message":{"content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"Roblox suggestion"}]}});
-        assert_eq!(extract(Provider::Cohere,&v).as_deref(),Some("Roblox suggestion"));
     }
     #[test] fn extracts_only_visible_gemini_text() {
         let v = json!({"candidates":[{"content":{"parts":[{"thought":true,"text":"hidden"},{"text":"answer"}]}}]});

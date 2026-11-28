@@ -33,9 +33,6 @@ with tempfile.TemporaryDirectory() as td:
         assert req('/v1/settings/ai',token=None)[0]==401
         code,settings=req('/v1/settings/ai'); assert code==200
         policy=settings['policy']; assert policy['global_daily']>=0
-        assert 'cloudflare' in policy['caps'] and 'cohere' in policy['caps']
-        gateway=req('/v1/ai-gateway/status')[1]
-        assert {'cloudflare','cohere'} <= {p['provider'] for p in gateway['providers']}
         policy['claude']={'model':'sonnet','effort':'high'}
         policy['codex']={'model':'','effort':'xhigh'}
         policy['caps']['groq']={'daily':0,'monthly':0}
