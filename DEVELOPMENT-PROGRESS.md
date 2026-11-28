@@ -22,6 +22,14 @@ The repository began with a README. The supplied v0.5 kit supplied the native Ru
 - A 12-second idle sample on the Linux software-rendered display measured the UI at 86.0 MiB RSS and 2.75% of one CPU, and the backend at 5.7 MiB RSS and 0.25%. This sample does not establish performance on the target Windows laptop.
 - The known credential-pattern scan did not flag tracked project content. The kit says to revoke the previously exposed Groq key before configuring a replacement.
 
+## Native presentation redesign
+
+The eight existing pages now use a shared egui library for brushed-metal textures, gradient meshes, icons, raised controls, rounded panels, focus outlines, and page transitions. Overview and Settings were rebuilt and compared against the supplied images before extending the shared design to other pages. The mock workspace uses original concept artwork and actual task data. The Claude, Codex, and Gemini pixel sprites are drawn from the supplied mascot direction.
+
+Settings groups account sign-in, masked key discovery, workspace details, and preferences. Raw service responses and workflow JSON import are under Advanced diagnostics. Workflow steps, playtest reports, vault results, and project assets use labeled rows and detail views. The Studio inspector and Library keep project previews in full color.
+
+The Linux release build, eight Rust tests, eleven Python fixture tests, and both HTTP smoke tests passed. Native display checks covered all eight pages at 1460 × 870, compact Overview and Settings at 900 × 690, mock task submission, both account commands with local terminal fixtures, masked model discovery against a loopback gateway, vault search, and full-color Library and Studio previews. Windows display and live account authentication remain unverified.
+
 ## Roadmap and release gates
 
 1. Verify Windows x64 CI and the desktop launcher on Windows. Test DPAPI behavior, process containment, and shutdown during external work.

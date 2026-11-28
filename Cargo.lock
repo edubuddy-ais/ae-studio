@@ -1334,6 +1334,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1707,6 +1709,7 @@ dependencies = [
  "axum",
  "eframe",
  "hex",
+ "image",
  "rand 0.8.8",
  "reqwest",
  "rusqlite",

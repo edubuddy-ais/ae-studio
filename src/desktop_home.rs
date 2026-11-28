@@ -1,0 +1,1085 @@
+use super::*;
+use egui::{Align, Align2, Layout, Sense, StrokeKind, Ui};
+use std::path::Path;
+
+pub(super) fn file_label(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(path)
+}
+
+pub(super) fn status_label(state: &str) -> &str {
+    match state {
+        "queued" => "Queued",
+        "running" | "external_running" => "In progress",
+        "cancelling" | "external_cancelling" => "Stopping",
+        "completed" => "Completed",
+        "awaiting_approval" | "deferred" => "Needs review",
+        "approved" => "Approved",
+        "rejected" => "Rejected",
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        "pending" => "Pending",
+        "applied" => "Applied",
+        "applying" => "Applying",
+        "rolled_back" => "Rolled back",
+        _ => "Unknown",
+    }
+}
+
+pub(super) fn agent_label(agent: &str) -> &str {
+    match agent {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        "pc-8-10" => "PC · Ages 8–10",
+        "pc-13-16" => "PC · Ages 13–16",
+        "pc-18-plus" => "PC · Adult",
+        "mobile-8-10" => "Mobile · Ages 8–10",
+        "mobile-13-16" => "Mobile · Ages 13–16",
+        "mobile-18-plus" => "Mobile · Adult",
+        _ => agent,
+    }
+}
+
+pub(super) fn state_color(state: &str) -> Color32 {
+    match state {
+        "approved" | "applied" | "completed" => skin::GREEN,
+        "running" | "external_running" => skin::BLUE,
+        "failed" | "rejected" => skin::RED,
+        "awaiting_approval" | "deferred" | "cancelling" => skin::AMBER,
+        _ => MUTED,
+    }
+}
+
+pub(super) fn column(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        contents(ui);
+    });
+}
+
+pub(super) fn row_heading(ui: &mut Ui, icon: Icon, title: &str, detail: &str) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+        skin::icon(ui.painter(), r, icon, skin::TEXT);
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).font(skin::font(13.0, false)));
+            if !detail.is_empty() {
+                ui.label(skin::subtle(detail));
+            }
+        });
+    });
+}
+
+impl Studio {
+    fn mode(&self) -> (Color32, &'static str) {
+        match self
+            .cache
+            .get("project")
+            .and_then(|project| project["mock"].as_bool())
+        {
+            Some(true) => (skin::AMBER, "Mock session"),
+            Some(false) => (skin::GREEN, "Live session"),
+            None if self.pending > 0 => (MUTED, "Connecting"),
+            None => (skin::RED, "Disconnected"),
+        }
+    }
+
+    fn project_name(&self) -> String {
+        let project = self.data("project");
+        if project["mock"] == true {
+            return "Mock workspace".into();
+        }
+        let path = txt(&project, "project");
+        if path.is_empty() {
+            "Local workspace".into()
+        } else {
+            file_label(&path).to_string()
+        }
+    }
+
+    pub(super) fn navigate(&mut self, page: usize) {
+        if self.page != page {
+            self.page = page;
+            self.page_transition = Some(Instant::now());
+            match page {
+                2 => {
+                    self.send("workflows", "/v1/workflows", None);
+                    self.send("proposals", "/v1/proposals", None);
+                }
+                5 => {
+                    self.send("memory_events", "/v1/memory/events", None);
+                    self.send("skills", "/v1/skills", None);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn shell(&mut self, ctx: &egui::Context) {
+        let size = ctx.screen_rect();
+        skin::cover(
+            &ctx.layer_painter(egui::LayerId::background()),
+            size,
+            0.0,
+            &self.metal,
+        );
+        if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::K,
+            ))
+        }) {
+            self.search_open = true;
+            self.search_needs_focus = true;
+        }
+        let expanded = size.width() >= 1010.0;
+        let nav_width = if expanded { 207.0 } else { 65.0 };
+        egui::SidePanel::left("app-navigation")
+            .resizable(false)
+            .exact_width(nav_width)
+            .frame(egui::Frame::new().inner_margin(10))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let (logo, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 63.0), Sense::hover());
+                self.wordmark(ui.painter(), logo, expanded);
+                ui.separator();
+                ui.add_space(5.0);
+                for (idx, title) in PAGES.iter().enumerate() {
+                    if idx == 7 {
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                    }
+                    if skin::nav(ui, skin::NAV[idx], title, self.page == idx, expanded).clicked() {
+                        self.navigate(idx);
+                    }
+                }
+                if expanded && ui.available_height() > 139.0 {
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        ui.add_space(3.0);
+                        skin::card(ui, |ui| {
+                            let (color, mode) = self.mode();
+                            skin::status(ui, color, mode);
+                            row_heading(ui, Icon::Cube, &self.project_name(), "Local project");
+                        });
+                        let (r, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 54.0),
+                            Sense::hover(),
+                        );
+                        let center = r.center();
+                        for (idx, dx) in [(0, -50.0), (1, 0.0), (2, 50.0)] {
+                            let r = Rect::from_center_size(
+                                center + Vec2::new(dx, 0.0),
+                                Vec2::new(54.0, 50.0),
+                            );
+                            skin::sprite(ui.painter(), r, &self.sprites[idx]);
+                        }
+                    });
+                }
+                let r = ui.max_rect();
+                skin::line(
+                    ui.painter(),
+                    Pos2::new(r.right() + 9.0, r.top()),
+                    Pos2::new(r.right() + 9.0, r.bottom()),
+                    skin::LINE,
+                );
+            });
+        egui::TopBottomPanel::top("session-bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_gray(18))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if skin::button(ui, Icon::Cube, &self.project_name(), false)
+                        .on_hover_text("Project settings")
+                        .clicked()
+                    {
+                        self.navigate(7);
+                    }
+                    let (color, mode) = self.mode();
+                    if ui.available_width() > 290.0 {
+                        skin::status(ui, color, mode);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if skin::button(ui, Icon::Refresh, "Refresh", false).clicked()
+                            && self.pending == 0
+                        {
+                            self.refresh();
+                        }
+                        let search_text = if size.width() >= 1150.0 {
+                            "Search workspace   Ctrl+K"
+                        } else {
+                            "Search"
+                        };
+                        if skin::button(ui, Icon::Search, search_text, false).clicked() {
+                            self.search_open = true;
+                            self.search_needs_focus = true;
+                        }
+                        if self.tool_busy || self.pending > 0 {
+                            ui.spinner();
+                        }
+                    });
+                });
+            });
+        egui::TopBottomPanel::bottom("status-bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_gray(16))
+                    .inner_margin(egui::Margin::symmetric(14, 5)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(skin::subtle(
+                            self.notice.chars().take(160).collect::<String>(),
+                        ))
+                        .truncate(),
+                    );
+                    if ui.available_width() > 125.0 {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(skin::subtle("Ae Studio  v0.5.0"));
+                        });
+                    }
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(15, 13)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(start) = self.page_transition {
+                            let t = (start.elapsed().as_secs_f32() / 0.13).clamp(0.0, 1.0);
+                            ui.set_opacity(0.76 + 0.24 * t);
+                            if t < 1.0 {
+                                ctx.request_repaint_after(Duration::from_millis(16));
+                            }
+                        }
+                        match self.page {
+                            0 => self.overview(ui),
+                            1 => self.agents(ui),
+                            2 => self.workflow(ui),
+                            3 => self.studio(ui),
+                            4 => self.playtesting(ui),
+                            5 => self.brain(ui),
+                            6 => self.library(ui),
+                            _ => self.settings(ui),
+                        }
+                    });
+            });
+    }
+
+    fn wordmark(&self, p: &egui::Painter, rect: Rect, expanded: bool) {
+        let x = rect.left() + 8.0;
+        let y = rect.top() + 18.0;
+        let w = if expanded { 38.0 } else { 30.0 };
+        let paths = [
+            (x, y + 25.0),
+            (x + w * 0.42, y),
+            (x + w * 0.58, y),
+            (x + w, y + 25.0),
+        ];
+        p.add(Shape::line(
+            paths.into_iter().map(|(x, y)| Pos2::new(x, y)).collect(),
+            Stroke::new(3.0_f32, skin::TEXT),
+        ));
+        p.line_segment(
+            [
+                Pos2::new(x + w * 0.25, y + 16.0),
+                Pos2::new(x + w * 0.76, y + 16.0),
+            ],
+            Stroke::new(2.0_f32, Color32::from_gray(161)),
+        );
+        if expanded {
+            p.text(
+                Pos2::new(x + 49.0, y - 3.0),
+                Align2::LEFT_TOP,
+                "Ae Studio",
+                skin::font(22.0, true),
+                skin::TEXT,
+            );
+            p.text(
+                Pos2::new(x + 50.0, y + 22.0),
+                Align2::LEFT_TOP,
+                "AI game development",
+                egui::FontId::proportional(10.7),
+                MUTED,
+            );
+        }
+    }
+
+    pub(super) fn overview(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            skin::page_title(
+                ui,
+                Icon::Home,
+                "Workspace",
+                "Your development hub for Roblox projects",
+            );
+            if ui.available_width() > 130.0 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if skin::button(ui, Icon::Plus, "New task", true).clicked() {
+                        self.new_task_open = true;
+                    }
+                });
+            }
+        });
+        let tasks = items(&self.data("tasks"));
+        let width = ui.available_width();
+        if width >= 890.0 {
+            let rail = (width * 0.259).clamp(230.0, 300.0);
+            ui.horizontal_top(|ui| {
+                column(ui, width - rail - 9.0, |ui| self.overview_main(ui, &tasks));
+                column(ui, rail, |ui| self.overview_side(ui, &tasks));
+            });
+        } else {
+            self.overview_main(ui, &tasks);
+            self.overview_side(ui, &tasks);
+        }
+    }
+
+    fn overview_main(&mut self, ui: &mut Ui, tasks: &[Value]) {
+        let width = ui.available_width();
+        if width >= 655.0 {
+            let quick_width = (width * 0.34).clamp(224.0, 275.0);
+            ui.horizontal_top(|ui| {
+                column(ui, width - quick_width - 9.0, |ui| {
+                    self.project_hero(ui, 237.0)
+                });
+                column(ui, quick_width, |ui| self.quick_actions(ui));
+            });
+        } else {
+            self.project_hero(ui, 220.0);
+            self.quick_actions(ui);
+        }
+        skin::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                skin::card_title(ui, Icon::Team, "Development team");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if skin::button(ui, Icon::Arrow, "View agents", false).clicked() {
+                        self.navigate(1);
+                    }
+                });
+            });
+            let cell = (ui.available_width() - 18.0) / 3.0;
+            ui.horizontal_top(|ui| {
+                for (i, (agent, detail)) in LEADS
+                    .into_iter()
+                    .zip(["Assets & worlds", "Systems & scripting", "Design & UI"])
+                    .enumerate()
+                {
+                    column(ui, cell, |ui| {
+                        self.agent_card(ui, i, agent, detail, tasks, false)
+                    });
+                }
+            });
+        });
+        skin::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                skin::card_title(ui, Icon::Folder, "Project assets");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if skin::button(ui, Icon::Arrow, "View library", false).clicked() {
+                        self.navigate(6);
+                    }
+                });
+            });
+            let files = items(&self.data("inventory"));
+            if files.is_empty() {
+                let scanned = self.cache.contains_key("inventory");
+                skin::empty(
+                    ui,
+                    Icon::Image,
+                    if scanned {
+                        "No assets in this project yet"
+                    } else {
+                        "Project inventory"
+                    },
+                    if scanned {
+                        "Models, textures and scripts appear here after a scan."
+                    } else {
+                        "Open the Library to scan the workspace."
+                    },
+                    89.0,
+                );
+            } else {
+                for file in files.iter().take(4) {
+                    let path = txt(file, "path");
+                    ui.horizontal(|ui| {
+                        row_heading(
+                            ui,
+                            Icon::Cube,
+                            file_label(&path),
+                            &txt(file, "kind").to_uppercase(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if skin::button(ui, Icon::Arrow, "View", false).clicked() {
+                                self.filter = path;
+                                self.navigate(6);
+                            }
+                        });
+                    });
+                }
+            }
+        });
+    }
+
+    fn project_hero(&mut self, ui: &mut Ui, height: f32) {
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let painter = ui.painter();
+        if let Some(concept) = &self.concept {
+            skin::cover(painter, rect, 13.0, concept);
+        } else {
+            skin::cover(painter, rect, 13.0, &self.metal);
+        }
+        painter.add(skin::gradient(rect, 13.0, |p| {
+            let u = (p.x - rect.left()) / rect.width();
+            let v = (p.y - rect.top()) / rect.height();
+            Color32::from_black_alpha((166.0 * (1.0 - u).powf(1.5) + 68.0 * v.powi(4)) as u8)
+        }));
+        painter.rect_stroke(
+            rect,
+            13,
+            Stroke::new(1.0_f32, Color32::from_white_alpha(87)),
+            StrokeKind::Inside,
+        );
+        let mut content = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("project-hero")
+                .max_rect(rect.shrink(19.0))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        content.add_space(25.0);
+        content.label(
+            RichText::new("Current project")
+                .font(skin::font(12.0, false))
+                .color(Color32::WHITE),
+        );
+        content.label(skin::heading(
+            self.project_name(),
+            if rect.width() >= 440.0 { 33.0 } else { 27.0 },
+        ));
+        content.label(
+            RichText::new(if self.data("project")["mock"] == true {
+                "Isolated development project"
+            } else {
+                "Local Roblox development"
+            })
+            .color(skin::TEXT),
+        );
+        content.add_space(14.0);
+        content.horizontal_wrapped(|ui| {
+            if skin::button(ui, Icon::Play, "Open Studio", true).clicked() {
+                self.navigate(3);
+            }
+            if skin::button(ui, Icon::Settings, "Project settings", false).clicked() {
+                self.navigate(7);
+            }
+        });
+        ui.painter().text(
+            rect.right_bottom() - Vec2::new(12.0, 10.0),
+            Align2::RIGHT_BOTTOM,
+            "Concept artwork",
+            egui::FontId::proportional(10.0),
+            skin::TEXT,
+        );
+    }
+
+    fn quick_actions(&mut self, ui: &mut Ui) {
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Plus, "Quick actions");
+            let w = (ui.available_width() - 9.0) / 2.0;
+            for row in [
+                [
+                    (Icon::Plus, "New task", "Assign an agent", 8),
+                    (Icon::Cube, "Assets", "Browse project", 6),
+                ],
+                [
+                    (Icon::Code, "Blender", "Modeling tools", 3),
+                    (Icon::Game, "Playtest", "PC and mobile", 4),
+                ],
+            ] {
+                ui.horizontal_top(|ui| {
+                    for (icon, title, detail, dest) in row {
+                        column(ui, w, |ui| {
+                            if skin::tile(ui, icon, title, detail, 82.0).clicked() {
+                                if dest == 8 {
+                                    self.new_task_open = true;
+                                } else {
+                                    if dest == 3 {
+                                        self.studio_tab = 1;
+                                    }
+                                    self.navigate(dest);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    fn overview_side(&mut self, ui: &mut Ui, tasks: &[Value]) {
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Layers, "Task progress");
+            let done = tasks
+                .iter()
+                .filter(|t| matches!(t["status"].as_str(), Some("completed" | "approved")))
+                .count();
+            ui.horizontal(|ui| {
+                ui.label(skin::heading(format!("{done} / {}", tasks.len()), 28.0));
+                ui.label(skin::subtle("completed"));
+            });
+            skin::meter(
+                ui,
+                if tasks.is_empty() {
+                    0.0
+                } else {
+                    done as f32 / tasks.len() as f32
+                },
+                7.0,
+            );
+            ui.add_space(2.0);
+            for (label, color, statuses) in [
+                ("In progress", skin::BLUE, ["running", "external_running"]),
+                ("Queued", MUTED, ["queued", "queued"]),
+                (
+                    "Needs review",
+                    skin::AMBER,
+                    ["awaiting_approval", "deferred"],
+                ),
+            ] {
+                ui.horizontal(|ui| {
+                    skin::status(ui, color, label);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            tasks
+                                .iter()
+                                .filter(|t| {
+                                    t["status"].as_str().is_some_and(|s| statuses.contains(&s))
+                                })
+                                .count()
+                                .to_string(),
+                        );
+                    });
+                });
+            }
+        });
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Clock, "Recent activity");
+            if tasks.is_empty() {
+                skin::empty(
+                    ui,
+                    Icon::Activity,
+                    "No activity yet",
+                    "Queue a task to get started.",
+                    91.0,
+                );
+            }
+            for task in tasks.iter().take(4) {
+                let id = task["id"].as_i64().unwrap_or_default();
+                let owner = txt(task, "agent");
+                let state = txt(task, "status");
+                let prompt = txt(task, "prompt");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(agent_label(&owner)).font(skin::font(13.0, false)),
+                            )
+                            .truncate(),
+                        );
+                        skin::status(ui, state_color(&state), status_label(&state));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button(format!("#{id}"))
+                            .on_hover_text(&prompt)
+                            .clicked()
+                        {
+                            self.selected = id;
+                            self.workflow_tab = 0;
+                            self.navigate(2);
+                        }
+                    });
+                });
+            }
+            if skin::button(ui, Icon::Arrow, "View workflow", false).clicked() {
+                self.navigate(2);
+            }
+        });
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Monitor, "System status");
+            skin::status(ui, self.mode().0, self.mode().1);
+            let r = self.data("resources");
+            let total = r["system_ram_bytes"].as_u64().unwrap_or(0);
+            if total > 0 {
+                let used = total.saturating_sub(r["available_ram_bytes"].as_u64().unwrap_or(0));
+                ui.label(skin::subtle(format!(
+                    "RAM  {:.1} / {:.1} GiB",
+                    used as f64 / 1073741824.0,
+                    total as f64 / 1073741824.0
+                )));
+                skin::meter(ui, used as f32 / total as f32, 5.0);
+            }
+            if r["new_work_paused_for_ram"] == true {
+                skin::status(ui, skin::AMBER, "Work paused for available memory");
+            }
+        });
+    }
+
+    pub(super) fn agent_card(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        agent: &str,
+        detail: &str,
+        tasks: &[Value],
+        assign: bool,
+    ) {
+        let active = tasks
+            .iter()
+            .any(|t| t["agent"] == agent && t["status"] == "running");
+        let shift = if active && self.animate {
+            (ui.input(|inp| inp.time) as f32 * 5.0).sin() * 3.0
+        } else {
+            0.0
+        };
+        skin::card(ui, |ui| {
+            let (r, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), if assign { 102.0 } else { 63.0 }),
+                Sense::hover(),
+            );
+            let paint = ui.painter();
+            paint.add(skin::gradient(r, 8.0, |p| {
+                Color32::from_gray(if p.y < r.center().y { 46 } else { 20 })
+            }));
+            let sprite_rect = Rect::from_center_size(
+                r.center() + Vec2::new(0.0, shift),
+                Vec2::new(r.width(), r.height() - 4.0),
+            );
+            skin::sprite(paint, sprite_rect, &self.sprites[i]);
+            ui.label(skin::heading(agent_label(agent), 16.0));
+            ui.label(skin::subtle(detail));
+            skin::status(
+                ui,
+                if active { skin::GREEN } else { MUTED },
+                if active { "Working" } else { "Idle" },
+            );
+            if assign && skin::button(ui, Icon::Plus, "Assign task", false).clicked() {
+                self.agent = agent.into();
+                self.new_task_open = true;
+            }
+        });
+    }
+
+    pub(super) fn settings(&mut self, ui: &mut Ui) {
+        skin::page_title(
+            ui,
+            Icon::Settings,
+            "Settings",
+            "Manage provider connections and your local workspace",
+        );
+        let width = ui.available_width();
+        if width >= 760.0 {
+            let left = (width * 0.59).max(425.0);
+            ui.horizontal_top(|ui| {
+                column(ui, left, |ui| self.settings_connections(ui));
+                column(ui, width - left - 9.0, |ui| self.settings_workspace(ui));
+            });
+        } else {
+            self.settings_connections(ui);
+            self.settings_workspace(ui);
+        }
+    }
+
+    fn settings_connections(&mut self, ui: &mut Ui) {
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Link, "Connected accounts");
+            ui.label(skin::subtle("Sign in with the official desktop CLIs."));
+            for (i, agent, detail) in [(0, "claude", "Claude Code"), (1, "codex", "OpenAI Codex")] {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(43.0, 42.0), Sense::hover());
+                    skin::sprite(ui.painter(), r, &self.sprites[i]);
+                    ui.vertical(|ui| {
+                        ui.label(skin::heading(agent_label(agent), 14.0));
+                        ui.label(skin::subtle(detail));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if skin::button(ui, Icon::Link, "Sign in", false).clicked() {
+                            self.open_sign_in(agent);
+                        }
+                    });
+                });
+            }
+        });
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Key, "API connections");
+            ui.label(skin::subtle(
+                "Verify a key and list available models without sending an inference request.",
+            ));
+            let live = self.data("project")["mock"] == false;
+            ui.add_enabled_ui(live && !self.provider_check_pending, |ui| {
+                ui.label(RichText::new("Provider").font(skin::font(12.0, false)));
+                let choices = [
+                    ("auto", "Detect from key"),
+                    ("gemini", "Gemini"),
+                    ("groq", "Groq"),
+                    ("freellmapi", "FreeLLMAPI"),
+                ];
+                let label = choices
+                    .iter()
+                    .find(|(id, _)| *id == self.provider_choice)
+                    .map_or(choices[0].1, |(_, label)| *label);
+                egui::ComboBox::from_id_salt("provider-check")
+                    .width(210.0)
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for (id, label) in choices {
+                            ui.selectable_value(&mut self.provider_choice, id.into(), label);
+                        }
+                    });
+                ui.label(RichText::new("API key").font(skin::font(12.0, false)));
+                let key_field = egui::TextEdit::singleline(&mut self.provider_key)
+                    .password(true)
+                    .margin(egui::Margin::symmetric(11, 9))
+                    .desired_width(ui.available_width())
+                    .hint_text("Paste key or use the configured key")
+                    .show(ui)
+                    .response;
+                let can_check =
+                    self.provider_choice != "auto" || !self.provider_key.trim().is_empty();
+                if ui
+                    .add_enabled_ui(can_check, |ui| {
+                        skin::button(ui, Icon::Check, "List models", true)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    let provider =
+                        (self.provider_choice != "auto").then_some(self.provider_choice.as_str());
+                    let key = std::mem::take(&mut self.provider_key);
+                    egui::TextEdit::store_state(ui.ctx(), key_field.id, Default::default());
+                    self.cache.remove("provider_check");
+                    let pending = self.pending;
+                    self.send(
+                        "provider_check",
+                        "/v1/providers/check",
+                        Some(json!({"provider":provider,"key":key})),
+                    );
+                    self.provider_check_pending = self.pending > pending;
+                }
+            });
+            if !live {
+                skin::status(ui, skin::AMBER, "Use a live session to verify API keys");
+            }
+            if self.provider_check_pending {
+                ui.spinner();
+            }
+            if let Some(result) = self.cache.get("provider_check") {
+                let models = result["models"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                skin::status(
+                    ui,
+                    skin::GREEN,
+                    &format!(
+                        "{} returned {} model IDs",
+                        agent_label(&txt(result, "provider")),
+                        models.len()
+                    ),
+                );
+                if result["partial"] == true {
+                    ui.label(skin::subtle("Additional models are available."));
+                }
+                ui.collapsing("Available models", |ui| {
+                    for model in models.iter().filter_map(Value::as_str) {
+                        ui.label(model);
+                    }
+                });
+            }
+            ui.separator();
+            let p = self.data("providers");
+            for (id, name) in [
+                ("gemini", "Gemini"),
+                ("groq", "Groq"),
+                ("freellmapi", "FreeLLMAPI"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let configured = p[id]["configured"] == true;
+                        ui.label(skin::subtle(if configured {
+                            "Configured"
+                        } else {
+                            "Not configured"
+                        }));
+                    });
+                });
+            }
+            ui.label(skin::subtle(
+                "Model discovery leaves inference settings unchanged.",
+            ));
+        });
+    }
+
+    fn settings_workspace(&mut self, ui: &mut Ui) {
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Cube, "Workspace");
+            let project = self.data("project");
+            row_heading(ui, Icon::Folder, &self.project_name(), "Project");
+            ui.add(egui::Label::new(skin::subtle(txt(&project, "project"))).truncate())
+                .on_hover_text(txt(&project, "project"));
+            ui.separator();
+            let vault = txt(&project, "vault");
+            row_heading(ui, Icon::Book, "Obsidian vault", file_label(&vault));
+            if skin::button(ui, Icon::Arrow, "Open Second Brain", false).clicked() {
+                self.navigate(5);
+            }
+        });
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Settings, "Preferences");
+            for (label, detail, glyph, value) in [
+                (
+                    "Automatic refresh",
+                    "Refresh workspace status every four seconds",
+                    Icon::Refresh,
+                    &mut self.auto_refresh,
+                ),
+                (
+                    "Mascot animation",
+                    "Animate active agents in the office",
+                    Icon::Team,
+                    &mut self.animate,
+                ),
+            ] {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 50.0).max(85.0);
+                    column(ui, w, |ui| row_heading(ui, glyph, label, detail));
+                    skin::switch(ui, value, label);
+                });
+            }
+        });
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Monitor, "Runtime");
+            skin::status(ui, self.mode().0, self.mode().1);
+            self.stats(ui);
+            ui.separator();
+            self.diagnostics_open |=
+                skin::button(ui, Icon::Terminal, "Advanced diagnostics", false).clicked();
+        });
+    }
+
+    fn open_sign_in(&mut self, agent: &str) {
+        let (env_var, default, args, docs) = if agent == "claude" {
+            (
+                "NEXUS_CLAUDE_EXE",
+                "claude",
+                &["auth", "login"][..],
+                "https://code.claude.com/docs/en/setup",
+            )
+        } else {
+            (
+                "NEXUS_CODEX_EXE",
+                "codex",
+                &["login"][..],
+                "https://developers.openai.com/codex/cli",
+            )
+        };
+        let exe = std::env::var_os(env_var).unwrap_or_else(|| default.into());
+        let configured = Path::new(&exe).is_file()
+            || std::env::var_os("PATH").is_some_and(|value| {
+                std::env::split_paths(&value).any(|dir| {
+                    dir.join(&exe).is_file()
+                        || (cfg!(windows) && dir.join(format!("{default}.exe")).is_file())
+                })
+            });
+        if !configured {
+            self.ctx.open_url(egui::OpenUrl::new_tab(docs));
+            self.notice = format!("Opened the official {} setup guide", agent_label(agent));
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        let launch = {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new(&exe)
+                .args(args)
+                .creation_flags(0x0000_0010)
+                .spawn()
+        };
+        #[cfg(not(target_os = "windows"))]
+        let launch = std::process::Command::new("x-terminal-emulator")
+            .arg("-e")
+            .arg(&exe)
+            .args(args)
+            .spawn();
+        match launch {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                self.notice = format!("Complete {} sign-in in the terminal", agent_label(agent));
+            }
+            Err(_) => {
+                self.ctx.open_url(egui::OpenUrl::new_tab(docs));
+                self.notice = format!(
+                    "Could not open the sign-in terminal. Opened the {} setup guide.",
+                    agent_label(agent)
+                );
+            }
+        }
+    }
+
+    pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
+        if self.new_task_open {
+            let mut open = true;
+            egui::Window::new("New task")
+                .collapsible(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .open(&mut open)
+                .default_width(460.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.label(skin::subtle(
+                        "Assign a lead or reviewer to a task in this workspace.",
+                    ));
+                    self.submit(ui);
+                });
+            self.new_task_open &= open;
+        }
+        if self.search_open {
+            let mut open = true;
+            egui::Window::new("Search workspace")
+                .collapsible(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .open(&mut open)
+                .default_width(415.0)
+                .show(ctx, |ui| {
+                    let search_field = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_input)
+                            .hint_text("Search pages, tasks and assets")
+                            .desired_width(ui.available_width()),
+                    );
+                    if self.search_needs_focus {
+                        search_field.request_focus();
+                        self.search_needs_focus = false;
+                    }
+                    let needle = self.search_input.trim().to_lowercase();
+                    for (idx, name) in PAGES
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| n.to_lowercase().contains(&needle))
+                    {
+                        if skin::nav(ui, skin::NAV[idx], name, false, true).clicked() {
+                            self.navigate(idx);
+                            self.search_open = false;
+                        }
+                    }
+                    if !needle.is_empty() {
+                        for task in items(&self.data("tasks"))
+                            .iter()
+                            .filter(|t| txt(t, "prompt").to_lowercase().contains(&needle))
+                            .take(4)
+                        {
+                            let prompt = txt(task, "prompt");
+                            if ui
+                                .button(prompt.chars().take(52).collect::<String>())
+                                .clicked()
+                            {
+                                self.selected = task["id"].as_i64().unwrap_or_default();
+                                self.workflow_tab = 0;
+                                self.navigate(2);
+                                self.search_open = false;
+                            }
+                        }
+                        for asset in items(&self.data("inventory"))
+                            .iter()
+                            .filter(|a| txt(a, "path").to_lowercase().contains(&needle))
+                            .take(4)
+                        {
+                            let path = txt(asset, "path");
+                            if ui.button(file_label(&path)).clicked() {
+                                self.filter = path;
+                                self.navigate(6);
+                                self.search_open = false;
+                            }
+                        }
+                    }
+                });
+            self.search_open &= open;
+        }
+        if self.diagnostics_open {
+            let mut open = true;
+            egui::Window::new("Advanced diagnostics")
+                .collapsible(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .open(&mut open)
+                .default_width(560.0)
+                .default_height(440.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::both().show(ui, |ui| {
+                        for (title, key) in [
+                            ("Provider status", "providers"),
+                            ("Request usage", "usage"),
+                            ("Project configuration", "project"),
+                            ("Last action", "last_action"),
+                        ] {
+                            ui.collapsing(title, |ui| {
+                                ui.monospace(pretty(&self.data(key)));
+                            });
+                        }
+                        if !self.tool_result.is_empty() {
+                            ui.collapsing("Tool output", |ui| {
+                                ui.monospace(&self.tool_result);
+                            });
+                        }
+                        if self.selected != 0 {
+                            ui.collapsing("Selected task response", |ui| {
+                                if let Some(task) = items(&self.data("tasks"))
+                                    .into_iter()
+                                    .find(|task| task["id"].as_i64() == Some(self.selected))
+                                {
+                                    ui.monospace(txt(&task, "result"));
+                                }
+                            });
+                        }
+                        ui.collapsing("Import workflow JSON", |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.plan_source)
+                                    .code_editor()
+                                    .desired_width(490.0)
+                                    .desired_rows(7)
+                                    .hint_text("Paste a workflow"),
+                            );
+                            if skin::button(ui, Icon::Layers, "Open in plan builder", false)
+                                .clicked()
+                            {
+                                match serde_json::from_str(&self.plan_source) {
+                                    Ok(plan) => {
+                                        self.plan = plan;
+                                        self.workflow_tab = 1;
+                                        self.navigate(2);
+                                        self.diagnostics_open = false;
+                                    }
+                                    Err(error) => {
+                                        self.notice = format!("Could not read workflow: {error}")
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+            self.diagnostics_open &= open;
+        }
+    }
+}
