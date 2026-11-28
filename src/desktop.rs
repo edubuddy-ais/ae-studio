@@ -113,6 +113,9 @@ struct Studio {
     query: String,
     skill_id: String,
     skill_md: String,
+    provider_key: String,
+    provider_choice: String,
+    provider_check_pending: bool,
     file: String,
     edit: String,
     base_hash: String,
@@ -173,6 +176,9 @@ impl Studio {
             query: String::new(),
             skill_id: String::new(),
             skill_md: String::new(),
+            provider_key: String::new(),
+            provider_choice: "auto".into(),
+            provider_check_pending: false,
             file: String::new(),
             edit: String::new(),
             base_hash: String::new(),
@@ -245,6 +251,9 @@ impl Studio {
     fn collect(&mut self) {
         while let Ok(r) = self.rx.try_recv() {
             self.pending = self.pending.saturating_sub(1);
+            if r.tag == "provider_check" {
+                self.provider_check_pending = false;
+            }
             match r.result {
                 Ok(v) => {
                     if r.tag == "action" {
@@ -792,13 +801,89 @@ impl Studio {
         ui.checkbox(&mut self.animate, "Animate active mascots");
         self.stats(ui);
         ui.separator();
-        ui.heading("Provider configuration (not live connection proof)");
-        ui.monospace(pretty(&self.data("providers")));
-        ui.label("Keys are configured with Windows setup scripts, not saved in the vault. No paid fallback is selected by Ae; verify provider billing tier.");
-        ui.heading("Requests attempted");
-        ui.monospace(pretty(&self.data("usage")));
-        ui.heading("Project configuration");
-        ui.monospace(pretty(&self.data("project")));
+        ui.heading("Check an API connection");
+        ui.label("List models using a pasted or configured key. This check sends no prompts.");
+        let live = self.data("project")["mock"] == false;
+        ui.add_enabled_ui(live && !self.provider_check_pending, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let choices = [
+                    ("auto", "Detect from key"),
+                    ("gemini", "Gemini"),
+                    ("groq", "Groq"),
+                    ("freellmapi", "FreeLLMAPI"),
+                ];
+                let label = choices
+                    .iter()
+                    .find(|(id, _)| *id == self.provider_choice)
+                    .map_or(choices[0].1, |(_, label)| *label);
+                egui::ComboBox::from_id_salt("provider-check")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for (id, label) in choices {
+                            ui.selectable_value(&mut self.provider_choice, id.into(), label);
+                        }
+                    });
+                let key_field = egui::TextEdit::singleline(&mut self.provider_key)
+                    .password(true)
+                    .hint_text("API key (optional for configured provider)")
+                    .show(ui)
+                    .response;
+                let can_check =
+                    self.provider_choice != "auto" || !self.provider_key.trim().is_empty();
+                if ui
+                    .add_enabled(can_check, egui::Button::new("List models"))
+                    .clicked()
+                {
+                    let provider =
+                        (self.provider_choice != "auto").then_some(self.provider_choice.as_str());
+                    let key = std::mem::take(&mut self.provider_key);
+                    egui::TextEdit::store_state(ui.ctx(), key_field.id, Default::default());
+                    self.cache.remove("provider_check");
+                    let pending = self.pending;
+                    self.send(
+                        "provider_check",
+                        "/v1/providers/check",
+                        Some(json!({"provider":provider,"key":key})),
+                    );
+                    self.provider_check_pending = self.pending > pending;
+                }
+            });
+        });
+        if !live {
+            ui.label("Connect a live session to check providers.");
+        }
+        if self.provider_check_pending {
+            ui.spinner();
+        }
+        if let Some(result) = self.cache.get("provider_check") {
+            let models = result["models"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            ui.label(format!(
+                "{} returned {} model IDs",
+                txt(result, "provider"),
+                models.len()
+            ));
+            if result["partial"] == true {
+                ui.label("The provider has additional models.");
+            }
+            ui.collapsing("Model IDs", |ui| {
+                for model in models.iter().filter_map(Value::as_str) {
+                    ui.monospace(model);
+                }
+            });
+        }
+        ui.label("Use the setup scripts to configure inference. Confirm free billing separately for reviewer routes.");
+        ui.collapsing("Provider configuration", |ui| {
+            ui.monospace(pretty(&self.data("providers")));
+        });
+        ui.collapsing("Request usage", |ui| {
+            ui.monospace(pretty(&self.data("usage")));
+        });
+        ui.collapsing("Project configuration", |ui| {
+            ui.monospace(pretty(&self.data("project")));
+        });
     }
     fn launch(&mut self, mode: &str, args: Vec<String>) {
         if self.tool_busy {

@@ -1,24 +1,54 @@
 """Owner-operated stdio MCP bridge. No shell or remote credentials from agents."""
-import argparse, json, os, pathlib, queue, subprocess, threading, time
+import argparse, json, os, pathlib, queue, re, subprocess, threading, time
 
-SECRET_NAMES = {'GROQ_API_KEY','GEMINI_API_KEY','FREELLMAPI_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY','OPENROUTER_API_KEY','AE_LOCAL_API_KEY','ROBLOX_API_KEY'}
+SECRET_NAMES = {
+    'GROQ_API_KEY', 'GEMINI_API_KEY', 'FREELLMAPI_API_KEY', 'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY', 'AE_LOCAL_API_KEY', 'ROBLOX_API_KEY',
+    'GH_TOKEN', 'GITHUB_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_API_KEY',
+}
+ENV_REFERENCE = re.compile(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))|%([A-Za-z_][A-Za-z0-9_]*)%')
+
+def expand_path(value, environment):
+    def substitute(match):
+        name = next(part for part in match.groups() if part)
+        if name.upper() in SECRET_NAMES:
+            raise ValueError('MCP command and arguments must not reference application credentials')
+        return environment.get(name, match[0])
+    return ENV_REFERENCE.sub(substitute, value)
+
 PLAY_TOOLS = {'list_roblox_studios','get_studio_state','start_stop_play','get_console_output','screen_capture','character_navigation','user_keyboard_input','user_mouse_input','inspect_instance','search_game_tree','script_read'}
 class Client:
     def __init__(self, spec):
         command=spec['command']; args=spec.get('args',[])
-        if not isinstance(command,str) or not all(isinstance(a,str) for a in args): raise ValueError('Invalid owner configuration')
-        self.p=subprocess.Popen([os.path.expandvars(command), *[os.path.expandvars(a) for a in args]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={k:v for k,v in os.environ.items() if k.upper() not in SECRET_NAMES},text=True,encoding='utf-8',bufsize=1)
+        if not isinstance(command,str) or not isinstance(args,list) or not all(isinstance(a,str) for a in args): raise ValueError('Invalid owner configuration')
+        environment = {k:v for k,v in os.environ.items() if k.upper() not in SECRET_NAMES}
+        argv = [expand_path(part, environment) for part in [command, *args]]
+        self.p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=environment,text=True,encoding='utf-8',bufsize=1)
         self.q=queue.Queue(maxsize=16); self.id=0
+        self.closed = threading.Event()
+        def publish(message):
+            while not self.closed.is_set():
+                try:
+                    self.q.put(message, timeout=0.1)
+                    return
+                except queue.Full:
+                    continue
         def pump():
             try:
-                while True:
+                while not self.closed.is_set():
                     line=self.p.stdout.readline(16*1024*1024+1)
                     if not line:break
                     if len(line)>16*1024*1024 or not line.endswith('\n'):raise ValueError('Oversized MCP message')
-                    self.q.put(json.loads(line))
-            except Exception as e:self.q.put(e)
-            finally:self.q.put(EOFError('MCP server closed'))
-        threading.Thread(target=pump,daemon=True).start()
+                    message = json.loads(line)
+                    if not isinstance(message, dict):
+                        raise ValueError('Invalid MCP message')
+                    publish(message)
+            except Exception as e:publish(e)
+            finally:
+                self.p.stdout.close()
+                publish(EOFError('MCP server closed'))
+        self.reader = threading.Thread(target=pump,daemon=True)
+        self.reader.start()
     def send(self,method,params=None,id=None):
         obj={'jsonrpc':'2.0','method':method}
         if params is not None:obj['params']=params
@@ -48,10 +78,14 @@ class Client:
         except BaseException:
             self.close();raise
     def close(self):
-        self.p.stdin.close()
+        if self.closed.is_set():
+            return
+        self.closed.set()
+        try:self.p.stdin.close()
+        except BrokenPipeError:pass
         try:self.p.wait(timeout=3)
         except subprocess.TimeoutExpired:self.p.kill();self.p.wait()
-        self.p.stdout.close()
+        self.reader.join(timeout=1)
     def __exit__(self,*exc):self.close()
     def tools(self):
         out=[];cursor=None

@@ -9,18 +9,23 @@ The repository began with a README. The supplied v0.5 kit supplied the native Ru
 - The native shell has a monochrome gradient and a persistent session indicator. The network and helper threads wake the UI when they have results. Minimized windows suspend scheduled refresh and mascot animation.
 - HTTP tests verify bearer authorization, mock isolation, vault handoffs, workflow dependencies, queued cancellation and retry, stale file approvals, owner apply and rollback, restart, and WAV generation. The loopback gateway fixture uses temporary data and vault paths.
 - The Windows/Linux CI definition uses locked dependencies, runs both HTTP fixtures, and collects the two tested Windows executables as a CI artifact.
+- Settings can verify a pasted or configured key and list models from Gemini, Groq, or a loopback FreeLLMAPI gateway. Recognized prefixes select one provider. Discovery leaves inference settings unchanged and returns no billing claims.
+- The stdio MCP bridge rejects references to known Ae Studio credentials in subprocess arguments, filters those names from the child environment, and releases its reader on normal close.
+- Playtests redact configured credentials from captured text, check cancellation before starting and capturing evidence, and require the backend to accept the handoff before reporting a review as ready.
 
 ## Validation
 
-- Linux x64, Rust 1.100.1. Release build of both binaries passed. Six Rust tests, eight Python fixture tests, and both HTTP smoke tests passed.
+- Linux x64, Rust 1.100.1. Release build of both binaries passed. Eight Rust tests, eleven Python fixture tests, and both HTTP smoke tests passed. The loopback gateway fixture covers provider detection, rejecting mismatched prefixes without making a gateway request, listing models, omitting echoed keys, and preserving the existing inference route.
 - In the native Linux desktop window, all eight navigation pages opened. A task submitted from Overview was processed by the local backend and reached completed state in SQLite with a mock result.
+- Settings accepted a fixture key through the masked input and displayed two model IDs from a loopback gateway. The key field cleared after submission.
 - Blender 4.3.2 ran in the background. The sample generated a `.blend` file, inspection data, a preview with 84 material-colored triangles, and GLB and FBX files with valid headers.
+- A 12-second idle sample on the Linux software-rendered display measured the UI at 86.0 MiB RSS and 2.75% of one CPU, and the backend at 5.7 MiB RSS and 0.25%. This sample does not establish performance on the target Windows laptop.
 - The known credential-pattern scan did not flag tracked project content. The kit says to revoke the previously exposed Groq key before configuring a replacement.
 
 ## Roadmap and release gates
 
 1. Verify Windows x64 CI and the desktop launcher on Windows. Test DPAPI behavior, process containment, and shutdown during external work.
-2. Complete connection onboarding and configurable agent profiles. Verify real provider authentication and model discovery, add secure multi-key storage and enforce confirmed free reviewer routes. Exercise cancellation and quotas with controlled requests.
+2. Complete connection onboarding and configurable agent profiles. Verify model discovery with real credentials, connect the selected key and model to inference, add secure multi-key storage, and enforce confirmed free reviewer routes. Exercise cancellation and quotas with controlled requests.
 3. Extend task ownership and file locking, replay-safe approvals, and project-scoped vault indexing and verification. Verify recovery across process restarts.
 4. Verify live Roblox Studio and ForgeGUI MCP schemas, scoped tool permissions, and six evidence-based PC/mobile playtests in a disposable place. Validate rigging, textured previews and exports in Studio. Uploads require separate owner approval.
 5. Continue the eight-page design work, integrate the original mascot artwork where rights allow, and finish the asset editors. Measure CPU, RAM, and VRAM on the target Windows laptop with Roblox Studio, Discord, and Chrome open.

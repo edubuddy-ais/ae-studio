@@ -28,6 +28,8 @@ with tempfile.TemporaryDirectory() as td:
         assert duplicate.returncode != 0
         assert req('/v1/agents',token=None)[0]==401
         assert req('/v1/agents',token='invalid')[0]==401
+        assert req('/v1/providers/check',{'provider':'groq'},token=None)[0]==401
+        assert req('/v1/providers/check',{'provider':'groq'})[0]==400
         assert len(req('/v1/agents')[1])==9
         assert len(req('/v1/skills')[1])==8
         assert req('/v1/memory/search',{'query':'animation'})[1]

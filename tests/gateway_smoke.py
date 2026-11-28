@@ -8,8 +8,18 @@ binary = pathlib.Path(sys.argv[1]).resolve()
 root = pathlib.Path(__file__).resolve().parents[1]
 fake_key = 'freellmapi-test-only-not-a-real-key'
 seen = []
+discoveries = []
 class Gateway(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
+    def do_GET(self):
+        if self.path != '/v1/models':
+            self.send_error(404); return
+        auth = self.headers.get('Authorization')
+        if auth != 'Bearer '+fake_key:
+            self.send_error(401); return
+        discoveries.append(self.path)
+        data = json.dumps({'data':[{'id':'fixture-vision'},{'id':'fixture-text'},{'id':'fixture-vision'},{'id':'reflected-'+fake_key}]}).encode()
+        self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if self.path != '/v1/chat/completions' or self.headers.get('Authorization') != 'Bearer '+fake_key:
@@ -47,6 +57,19 @@ try:
                 except OSError:time.sleep(.1)
             else:raise AssertionError('Backend not started')
             assert req('/v1/providers')['freellmapi']['configured']
+            check = '/v1/providers/check'
+            for body in ({'key':'unknown-local-fixture'}, {'provider':'groq','key':fake_key}):
+                try:
+                    req(check,body)
+                except HTTPError as e:
+                    assert e.code == 400
+                else:
+                    raise AssertionError('Unexpected provider auto-detection')
+            assert not discoveries and not seen
+            expected = {'provider':'freellmapi','models':['fixture-text','fixture-vision'],'partial':False}
+            assert req(check,{'key':fake_key}) == expected
+            assert req(check,{'provider':'freellmapi'}) == expected
+            assert len(discoveries)==2 and not seen
             for agent in ('pc-8-10','pc-13-16','pc-18-plus','mobile-8-10','mobile-13-16','mobile-18-plus'):
                 t=finished(agent)
                 assert t['status']=='awaiting_approval',t

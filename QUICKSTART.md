@@ -17,6 +17,8 @@ If PowerShell blocks a locally downloaded script, inspect its source first, then
 
 Close mock mode first. Use a **separate disposable local project and project-scoped Obsidian vault**. Edit a private copy of `config/live.example.ps1` and dot-source it in PowerShell 7; no secrets go in the vault or repository. If you use an existing vault, copy in only the starter notes you want to share. Claude and Codex require supported official CLI installations/sign-in, and are deliberately limited to advisory/read-only tasks. Gemini requires a provider key and actual model name.
 
+In a live session, open Settings and choose **List models** to check a Gemini, Groq, or local FreeLLMAPI key. Paste the key for one-time discovery. For a key already configured in the launcher, select the provider and leave the field empty. Use the returned model ID in your private provider configuration. Discovery does not send prompts or verify billing tier.
+
 For the six reviewers, choose FreeLLMAPI or Groq. Install and configure your FreeLLMAPI gateway separately, select free-only routes and an available vision model/profile, and confirm no paid billing. Or revoke the Groq key previously pasted into chat, run `set-groq-key.ps1` with a replacement, set `AE_GROQ_VISION_MODEL` to a model you verified supports images, then launch:
 
 ```powershell

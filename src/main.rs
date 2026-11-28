@@ -1,5 +1,6 @@
 mod assets;
 mod extension;
+mod providers;
 mod workflow;
 use axum::{
     extract::{Path, State},
@@ -409,13 +410,7 @@ fn free_config() -> Result<(String, String, String), String> {
     {
         return Err("Invalid FreeLLMAPI unified key".into());
     }
-    let port = env::var("NEXUS_FREELLMAPI_PORT")
-        .unwrap_or_else(|_| "31415".into())
-        .parse::<u16>()
-        .map_err(|_| "Invalid local gateway port")?;
-    if port == 0 {
-        return Err("Invalid local gateway port".into());
-    }
+    let port = gateway_port()?;
     let model = env::var("NEXUS_FREELLMAPI_MODEL").unwrap_or_else(|_| "auto".into());
     if model.is_empty()
         || model.len() > 200
@@ -430,6 +425,16 @@ fn free_config() -> Result<(String, String, String), String> {
         key,
         model,
     ))
+}
+fn gateway_port() -> Result<u16, String> {
+    let port = env::var("NEXUS_FREELLMAPI_PORT")
+        .unwrap_or_else(|_| "31415".into())
+        .parse::<u16>()
+        .map_err(|_| "Invalid local gateway port")?;
+    if port == 0 {
+        return Err("Invalid local gateway port".into());
+    }
+    Ok(port)
 }
 async fn free_review(a: &App, prompt: &str) -> Result<String, String> {
     let (url, key, model) = free_config()?;
@@ -785,6 +790,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health", get(health))
         .route("/v1/agents", get(agents))
         .route("/v1/providers", get(providers))
+        .route("/v1/providers/check", post(providers::check))
         .route("/v1/tasks", get(tasks).post(create_task))
         .route("/v1/tasks/{id}", get(task))
         .route("/v1/tasks/{id}/decision", post(decide))
