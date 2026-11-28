@@ -82,14 +82,17 @@ fn select(query: &str, agent: &str) -> Vec<&'static Skill> {
                 if normalized.contains(&format!(" {} ", tag)) { 4 } else { 0 }
             } else if words.contains(tag.as_str()) { 2 } else { 0 }
         }).sum();
-        if score == 0 { return None; }
+        // Always include a VFX performance baseline for the specialist, even for short creative prompts.
+        let baseline = agent == "vfx-designer" && s.id == "vfx-budget";
+        if score == 0 && !baseline && !(agent == "vfx-designer" && s.category == "vfx") { return None; }
         let affinity = match agent {
+            "vfx-designer" if s.category == "vfx" => 3,
             "claude" if matches!(s.category, "modeling" | "animation" | "vfx" | "sfx") => 1,
             "codex" if matches!(s.category, "luau" | "security" | "optimization" | "gameplay") => 1,
             "gemini" if matches!(s.category, "ui" | "engine" | "gameplay") => 1,
             _ => 0,
         };
-        Some((score * 2 + affinity, s))
+        Some((score * 2 + affinity + if baseline { 1000 } else { 0 }, s))
     }).collect::<Vec<_>>();
     ranked.sort_by(|a,b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(b.1.id)));
     ranked.into_iter().take(4).map(|(_,s)|s).collect()
@@ -117,6 +120,13 @@ mod tests {
         assert!(ids.len() <= 4);
         assert!(select("unrelated algebra homework", "codex").is_empty());
         assert!(context("unrelated algebra homework", "codex").contains("Decline unrelated websites"));
+    }
+    #[test] fn vfx_specialist_gets_budget_and_relevant_effects() {
+        let selected = select("Create a flame aura", "vfx-designer");
+        assert!(selected.iter().any(|s| s.id == "vfx-budget"));
+        assert!(selected.iter().any(|s| s.id == "vfx-particles"));
+        assert!(selected.len() <= 4);
+        assert!(select("Make it look cooler", "vfx-designer").iter().any(|s| s.id == "vfx-budget"));
     }
     #[test] fn remote_security_is_selected() {
         assert!(select("RemoteEvent validation rate limit", "codex").iter().any(|s| s.id == "network-remotes"));
