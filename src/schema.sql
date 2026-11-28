@@ -10,3 +10,7 @@ CREATE TABLE IF NOT EXISTS audiovisual_plans(workflow_id INTEGER PRIMARY KEY REF
 
 CREATE TABLE IF NOT EXISTS studio_missions(workflow_id INTEGER PRIMARY KEY REFERENCES workflows(id),brief TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'planning',task_limit INTEGER NOT NULL,approved_plan_hash TEXT,final_hash TEXT);
 CREATE TABLE IF NOT EXISTS studio_mission_tasks(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),workflow_id INTEGER NOT NULL REFERENCES studio_missions(workflow_id),phase TEXT NOT NULL CHECK(phase IN ('planning','delivery')));
+
+CREATE TABLE IF NOT EXISTS research_cache(query_hash TEXT PRIMARY KEY, evidence TEXT NOT NULL, fetched INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS research_usage(day TEXT PRIMARY KEY, requests INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS research_requests(task_id INTEGER PRIMARY KEY REFERENCES tasks(id), requester_task_id INTEGER REFERENCES tasks(id), followup_task_id INTEGER REFERENCES tasks(id));

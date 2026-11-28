@@ -269,6 +269,7 @@ pub fn redact(s: &str) -> String {
         "OPENROUTER_API_KEY",
         "ROBLOX_API_KEY",
         "AE_LOCAL_API_KEY",
+        "TAVILY_API_KEY",
     ];
     let mut t = s.to_string();
     for name in known {
@@ -280,7 +281,7 @@ pub fn redact(s: &str) -> String {
     }
     t.split_inclusive(char::is_whitespace)
         .map(|w| {
-            if ["gsk_", "sk-", "nx_local_", "AIza", "freellmapi-"]
+            if ["gsk_", "sk-", "nx_local_", "AIza", "freellmapi-", "tvly-"]
                 .iter()
                 .any(|p| w.contains(p))
             {

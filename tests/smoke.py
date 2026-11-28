@@ -30,7 +30,10 @@ with tempfile.TemporaryDirectory() as td:
         assert req('/v1/agents',token='invalid')[0]==401
         assert req('/v1/providers/check',{'provider':'groq'},token=None)[0]==401
         assert req('/v1/providers/check',{'provider':'groq'})[0]==400
-        assert len(req('/v1/agents')[1])==12
+        assert len(req('/v1/agents')[1])==13
+        assert any(a['id']=='researcher' and a['role']=='specialist' for a in req('/v1/agents')[1])
+        assert req('/v1/research/status',token=None)[0]==401
+        assert req('/v1/research/requests',{'query':'Roblox R6 rig reference'},token=None)[0]==401
         assert any(a['id']=='sfx-designer' and a['role']=='specialist' for a in req('/v1/agents')[1])
         assert any(a['id']=='vfx-designer' and a['role']=='specialist' for a in req('/v1/agents')[1])
         assert any(a['id']=='freellmapi-light' and a['role']=='worker' for a in req('/v1/agents')[1])

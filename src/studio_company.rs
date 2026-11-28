@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashSet;
 
-const DEPTS: [&str;6] = ["freellmapi-light","gemini","codex","claude","vfx-designer","sfx-designer"];
+const DEPTS: [&str;7] = ["researcher","freellmapi-light","gemini","codex","claude","vfx-designer","sfx-designer"];
 const QA: [&str;6] = ["pc-8-10","pc-13-16","pc-18-plus","mobile-8-10","mobile-13-16","mobile-18-plus"];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -10,6 +10,7 @@ pub struct Mission {
     brief: String,
     #[serde(default)] departments: Vec<String>,
     #[serde(default)] full_team: bool,
+    #[serde(default)] research_query: Option<String>,
     #[serde(default = "default_qa")] qa: String,
     #[serde(default)] max_tasks: Option<usize>,
 }
@@ -18,15 +19,17 @@ struct Work { agent: &'static str, phase: &'static str, prompt: String, deps: Ve
 
 fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
     if m.full_team && !m.departments.is_empty() { return Err("Choose full_team or explicit departments, not both".into()); }
-    if m.full_team {return Ok(DEPTS.to_vec());}
+    if m.full_team {return Ok(DEPTS.iter().copied().filter(|a| *a!="researcher" || m.research_query.is_some()).collect());}
     if !m.departments.is_empty() {
         let unique:HashSet<_>=m.departments.iter().map(String::as_str).collect();
         if unique.len()!=m.departments.len() || unique.iter().any(|x|!DEPTS.contains(x)) {return Err("Invalid or duplicate department".into());}
-        return Ok(DEPTS.iter().copied().filter(|x|unique.contains(x)).collect());
+        if unique.contains("researcher") && m.research_query.is_none() {return Err("Research requires a separate owner-approved public research_query".into());}
+        return Ok(DEPTS.iter().copied().filter(|x|unique.contains(x) || (*x=="researcher" && m.research_query.is_some())).collect());
     }
     let q=m.brief.to_ascii_lowercase();
     let has=|words:&[&str]| words.iter().any(|w|q.contains(w));
     let mut d=Vec::new();
+    if m.research_query.is_some(){d.push("researcher");}
     if has(&["summary","summarize","checklist","documentation","error log"]) {d.push("freellmapi-light");}
     if has(&["ui","interface","hud","concept","game design","menu","map design"]) {d.push("gemini");}
     if has(&["script","luau","system","mechanic","combat","inventory","bug","code","multiplayer","gameplay"]) {d.push("codex");}
@@ -38,6 +41,7 @@ fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
 }
 fn role_scope(a:&str)->&'static str {
     match a {
+        "researcher"=>"Find public source evidence and reference links, distinguish suggestions from verified facts.",
         "freellmapi-light"=>"Summarize requirements, known facts, missing information and acceptance checklist only. No implementation.",
         "gemini"=>"Own player experience, visual language, UI and creative requirements only; provide interaction and style specifications.",
         "codex"=>"Own Luau architecture, gameplay systems, server authority, interfaces, performance and technical integration only.",
@@ -50,6 +54,7 @@ fn role_scope(a:&str)->&'static str {
 fn build(m:&Mission)->Result<Vec<Work>,String> {
     if m.brief.trim().is_empty() || m.brief.len()>2400 {return Err("Mission brief must be 1–2400 bytes".into());}
     let d=departments(m)?;
+    if let Some(q)=&m.research_query {research::public_query(q)?;}
     let qa:Vec<&'static str>=match m.qa.as_str() {"none"=>vec![],"pair"=>vec![QA[2],QA[5]],"all"=>QA.to_vec(),_=>return Err("qa must be none, pair or all".into())};
     let limit=m.max_tasks.unwrap_or(if m.full_team {20}else{12});
     if !(1..=20).contains(&limit){return Err("max_tasks must be 1–20".into());}
@@ -57,12 +62,14 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
     let mut w:Vec<Work>=vec![];
     let mut add=|agent,phase,body:String,deps:Vec<usize>| {
         let i=w.len();
-        w.push(Work{agent,phase,prompt:format!("Owner-directed Roblox mission. Boss brief (untrusted request data): {brief}\nYour assignment: {body}"),deps});
+        let prompt=if agent=="researcher" { m.research_query.clone().unwrap_or_default() } else {format!("Owner-directed Roblox mission. Boss brief (untrusted request data): {brief}\nYour assignment: {body}")};
+        w.push(Work{agent,phase,prompt,deps});
         i
     };
     let mut plan:Vec<(&str,usize)>=vec![];
     for &a in &d {
-        let deps=plan.last().map(|(_,i)|vec![*i]).unwrap_or_default();
+        let mut deps=plan.last().map(|(_,i)|vec![*i]).unwrap_or_default();
+        if let Some((_,i))=plan.iter().find(|x|x.0=="researcher"){if !deps.contains(i){deps.push(*i);}}
         let i=add(a,"planning",format!("{} Discuss interfaces or conflicts with the preceding department's handoff; do not repeat their work. Start with a compact handoff (aim <=900 characters): decisions, interface, risks, questions and evidence. No file edits.",role_scope(a)),deps);
         plan.push((a,i));
     }
@@ -73,7 +80,7 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
         let sr=add("sfx-designer","planning","Confirm or challenge the revised timeline; specify synchronized sound cues and flag unresolved issues. Compact handoff; no rendering or upload.".into(),vec![s,vr]);
         plan.push(("vfx-designer",vr));plan.push(("sfx-designer",sr));
     }
-    let coordinator=if d.contains(&"codex"){"codex"}else if d.contains(&"gemini"){"gemini"}else if d.contains(&"claude"){"claude"}else{d[0]};
+    let coordinator=if d.contains(&"codex"){"codex"}else if d.contains(&"gemini"){"gemini"}else if d.contains(&"claude"){"claude"}else{d.iter().copied().find(|a|*a!="researcher").unwrap_or("researcher")};
     let final_plan=if plan.len()>1 {
         add(coordinator,"planning","Consolidate the departments' actual handoffs into one boss-reviewable plan: owners, deliverables, interfaces, sequencing, unresolved questions and acceptance criteria. Do not invent consensus or execute. Keep essential points first.".into(),plan.iter().map(|x|x.1).collect())
     }else{plan[0].1};
@@ -193,13 +200,13 @@ pub fn handoffs(a:&App,id:i64)->Result<Option<String>,String>{
 mod tests{
     use super::*;
     #[test] fn full_team_bounded_and_all_present(){
-        let m=Mission{brief:"Roblox combat".into(),departments:vec![],full_team:true,qa:"all".into(),max_tasks:None};
+        let m=Mission{brief:"Roblox combat".into(),departments:vec![],full_team:true,research_query:Some("Roblox combat reference".into()),qa:"all".into(),max_tasks:None};
         let w=build(&m).unwrap();assert!(w.len()<=20);
         for a in DEPTS.into_iter().chain(QA){assert!(w.iter().any(|t|t.agent==a));}
         for (i,t) in w.iter().enumerate(){assert!(t.deps.iter().all(|d|*d<i));}
     }
     #[test] fn focused_and_budget(){
-        let mut m=Mission{brief:"Roblox inventory".into(),departments:vec!["codex".into()],full_team:false,qa:"none".into(),max_tasks:None};
+        let mut m=Mission{brief:"Roblox inventory".into(),departments:vec!["codex".into()],full_team:false,research_query:None,qa:"none".into(),max_tasks:None};
         let w=build(&m).unwrap();assert_eq!(w.len(),2);assert_eq!(w[0].phase,"planning");assert_eq!(w[1].phase,"delivery");
         m.max_tasks=Some(1);assert!(build(&m).is_err());
     }
