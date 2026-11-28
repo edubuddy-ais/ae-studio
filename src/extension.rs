@@ -11,9 +11,13 @@ pub async fn project(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value
 // Bounded inventory; contents aren't sent to providers by the scan.
 pub async fn scan(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
-    let files=tokio::task::spawn_blocking(move||{
+    let files=tokio::task::spawn_blocking(move||inventory(&a)).await.map_err(internal)?;
+    Ok(Json(json!(files)))
+}
+
+pub(crate) fn inventory(a: &App) -> Vec<Value> {
         let mut result=Vec::new();
-        for e in WalkDir::new(&a.project).follow_links(false).max_depth(10).into_iter()
+        for e in WalkDir::new(&a.project).follow_links(false).max_depth(10).sort_by_file_name().into_iter()
             .filter_entry(|e|{let n=e.file_name().to_string_lossy(); !n.starts_with('.') && !["node_modules","target","data"].contains(&n.as_ref())})
             .filter_map(Result::ok).take(10000) {
             if !e.file_type().is_file() || !within(e.path(),&a.project) {continue}
@@ -21,9 +25,8 @@ pub async fn scan(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> 
             if !["lua","luau","json","md","txt","blend","fbx","glb","obj","png","jpg","jpeg","wav","ogg","mp3","rbxl","rbxlx","rbxm","rbxmx","mp4"].contains(&ext.as_str()){continue}
             if let Ok(m)=e.metadata(){result.push(json!({"path":e.path().strip_prefix(&a.project).unwrap_or(e.path()),"kind":ext,"bytes":m.len()}));}
             if result.len()>=500{break}
-        } result
-    }).await.map_err(internal)?;
-    Ok(Json(json!(files)))
+        }
+        result
 }
 #[derive(Deserialize)]
 pub struct Draft {

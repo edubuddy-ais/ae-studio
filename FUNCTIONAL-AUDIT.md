@@ -4,6 +4,8 @@ This audit covers the actions reachable from the eight native pages and the loca
 
 ## Desktop actions
 
+**Overview → Company chat** is the central CEO entry point. It routes into the existing mission queue, records revision history and current project evidence, and exposes the plan and delivery approval snapshots. The optional Studio probe records read-only MCP status. The current chat work stops at advisory deliverables and separately controlled tools. Image previews are local and text references can reach existing models.
+
 | Surface | Implementation and evidence | Open requirements |
 | --- | --- | --- |
 | Shell and Overview | Navigation, refresh, keyboard search, task dialog, project context, progress, recent activity, team and asset shortcuts use actual backend data. The fallback project cover is labeled concept art. The earlier native Linux capture exercised the shell and task dialog. | Multiple active project switching, release roadmap, approvals inbox, reported token usage, GPU telemetry. |

@@ -1,5 +1,6 @@
 mod academy;
 mod checkpoints;
+mod company_chat;
 mod ai_gateway;
 mod assets;
 mod audiovisual;
@@ -714,7 +715,9 @@ fn valid_gemini_model(model: &str) -> bool {
 }
 fn claim(a: &App) -> Result<Option<(i64, NewTask)>, String> {
     let mut db = a.db.lock().map_err(|_| "Database lock failed")?;
-    if workflow::is_paused(&db).map_err(|e| e.to_string())? {
+    if workflow::is_paused(&db).map_err(|e| e.to_string())?
+        || tools_guard::active(&db).map_err(|e| e.to_string())?
+    {
         return Ok(None);
     }
     if db
@@ -729,7 +732,7 @@ fn claim(a: &App) -> Result<Option<(i64, NewTask)>, String> {
         return Ok(None);
     }
     let tx = db.transaction().map_err(|e| e.to_string())?;
-    let t=tx.query_row("SELECT id,agent,prompt,skills FROM tasks WHERE status='queued' AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks smt JOIN studio_missions sm ON sm.workflow_id=smt.workflow_id WHERE smt.task_id=tasks.id AND NOT ((smt.phase='planning' AND sm.state='planning') OR (smt.phase='delivery' AND sm.state='approved'))) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN studio_mission_metadata mm ON mt.workflow_id=mm.workflow_id WHERE mt.task_id=tasks.id AND mm.start_utc>strftime('%Y-%m-%d %H:%M','now')) AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.requires_id WHERE d.task_id=tasks.id AND p.status NOT IN ('completed','approved')) AND NOT EXISTS(SELECT 1 FROM task_resources r JOIN task_resources q ON r.resource=q.resource JOIN tasks p ON p.id=q.task_id WHERE r.task_id=tasks.id AND p.status='running') ORDER BY id LIMIT 1",[],|r|{let s:String=r.get(3)?;Ok((r.get::<_,i64>(0)?,NewTask{agent:r.get(1)?,prompt:r.get(2)?,skills:serde_json::from_str(&s).unwrap_or_default()}))}).optional().map_err(|e|e.to_string())?;
+    let t=tx.query_row("SELECT id,agent,prompt,skills FROM tasks WHERE status='queued' AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks smt JOIN studio_missions sm ON sm.workflow_id=smt.workflow_id WHERE smt.task_id=tasks.id AND NOT ((smt.phase='planning' AND sm.state='planning') OR (smt.phase='delivery' AND sm.state='approved'))) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN studio_mission_metadata mm ON mt.workflow_id=mm.workflow_id WHERE mt.task_id=tasks.id AND mm.start_utc>strftime('%Y-%m-%d %H:%M','now')) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r ON r.workflow_id=mt.workflow_id WHERE mt.task_id=tasks.id AND r.paused=1) AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.requires_id WHERE d.task_id=tasks.id AND p.status NOT IN ('completed','approved')) AND NOT EXISTS(SELECT 1 FROM task_resources r JOIN task_resources q ON r.resource=q.resource JOIN tasks p ON p.id=q.task_id WHERE r.task_id=tasks.id AND p.status='running') ORDER BY id LIMIT 1",[],|r|{let s:String=r.get(3)?;Ok((r.get::<_,i64>(0)?,NewTask{agent:r.get(1)?,prompt:r.get(2)?,skills:serde_json::from_str(&s).unwrap_or_default()}))}).optional().map_err(|e|e.to_string())?;
     if let Some((id, _)) = &t {
         tx.execute("UPDATE tasks SET status='running' WHERE id=?1", [id])
             .map_err(|e| e.to_string())?;
@@ -900,6 +903,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/agents", get(agents))
         .route("/v1/academy/{agent}", get(academy::get))
         .route("/v1/studio/evidence-board", get(studio_company::evidence_board))
+        .route("/v1/company/chat", get(company_chat::list).post(company_chat::send))
+        .route("/v1/company/chat/{id}", get(company_chat::status))
+        .route("/v1/company/chat/{id}/control", post(company_chat::control))
         .route("/v1/settings/ai", get(usage_policy::status).post(usage_policy::save))
         .route("/v1/artist/plan", post(artist::plan))
         .route("/v1/artist/{id}/review", get(artist::review))

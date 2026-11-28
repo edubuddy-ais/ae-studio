@@ -13,6 +13,18 @@ CREATE TABLE IF NOT EXISTS studio_mission_tasks(task_id INTEGER PRIMARY KEY REFE
 CREATE TABLE IF NOT EXISTS studio_mission_metadata(workflow_id INTEGER PRIMARY KEY REFERENCES studio_missions(workflow_id), title TEXT NOT NULL, due_utc TEXT, start_utc TEXT, fingerprint TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS studio_mission_fingerprints ON studio_mission_metadata(fingerprint);
 CREATE TABLE IF NOT EXISTS studio_mission_concepts(task_id INTEGER PRIMARY KEY REFERENCES studio_mission_tasks(task_id), label TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS company_threads(id INTEGER PRIMARY KEY, title TEXT NOT NULL, active_revision INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS company_revisions(thread_id INTEGER NOT NULL REFERENCES company_threads(id), revision INTEGER NOT NULL,
+    workflow_id INTEGER NOT NULL UNIQUE REFERENCES studio_missions(workflow_id), instruction TEXT NOT NULL, mode TEXT NOT NULL,
+    context TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(thread_id,revision));
+CREATE TABLE IF NOT EXISTS company_assistance(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
+    workflow_id INTEGER NOT NULL REFERENCES studio_missions(workflow_id), requester INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
+    expertise TEXT NOT NULL, reason TEXT NOT NULL, context TEXT NOT NULL, deliverable TEXT NOT NULL,
+    UNIQUE(workflow_id,expertise));
+CREATE TABLE IF NOT EXISTS company_reviews(workflow_id INTEGER NOT NULL REFERENCES company_revisions(workflow_id),
+    phase TEXT NOT NULL, decision TEXT NOT NULL, snapshot TEXT NOT NULL, feedback TEXT NOT NULL,
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(workflow_id,phase));
 
 CREATE TABLE IF NOT EXISTS research_cache(query_hash TEXT PRIMARY KEY, evidence TEXT NOT NULL, fetched INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS research_usage(day TEXT PRIMARY KEY, requests INTEGER NOT NULL);

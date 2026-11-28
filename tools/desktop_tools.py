@@ -34,17 +34,18 @@ def blender(scene,mode):
 def mcp(mode,server,filename=None):
     spec=json.loads(CONFIG.read_text(encoding='utf-8-sig'))['mcpServers'][server]
     # No agent chooses these arguments. The owner supplies and approves the entire call file.
-    with Client(spec) as c:
+    with Client(spec, initialize_timeout=1.25 if mode=='mcp-status' else 90) as c:
         if mode=='mcp-list':return c.tools()
         if mode=='mcp-status':
             observed=[]
-            discovered={tool['name']:tool.get('inputSchema',{}) for tool in c.tools()}
+            found=c.request('tools/list',{},timeout=1.25).get('tools',[])
+            discovered={tool['name']:tool.get('inputSchema',{}) for tool in found}
             allowed=set(spec.get('allowedTools',[]))
             for name in ('list_roblox_studios','get_studio_state'):
                 schema=discovered.get(name)
                 if name not in allowed or not isinstance(schema,dict) or schema.get('type')!='object' or schema.get('required'):
                     continue
-                result=c.request('tools/call',{'name':name,'arguments':{}},timeout=12)
+                result=c.request('tools/call',{'name':name,'arguments':{}},timeout=1.25)
                 text=[item['text'] for item in result.get('content',[]) if isinstance(item,dict) and item.get('type')=='text' and isinstance(item.get('text'),str)]
                 if isinstance(result.get('structuredContent'),dict):
                     text.append(json.dumps(result['structuredContent'],ensure_ascii=False))

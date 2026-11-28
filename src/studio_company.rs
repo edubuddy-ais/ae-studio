@@ -10,24 +10,25 @@ const QA: [&str;6] = ["pc-8-10","pc-13-16","pc-18-plus","mobile-8-10","mobile-13
 #[derive(Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Mission {
-    brief: String,
-    #[serde(default)] departments: Vec<String>,
-    #[serde(default)] full_team: bool,
-    #[serde(default)] research_query: Option<String>,
-    #[serde(default = "default_qa")] qa: String,
-    #[serde(default)] max_tasks: Option<usize>,
-    #[serde(default)] difficulty: String,
-    #[serde(default)] parallel_concepts: bool,
-    #[serde(default)] title: String,
-    due_utc: Option<String>,
-    start_utc: Option<String>,
-    #[serde(skip_serializing)] preview_hash: Option<String>,
+    pub(crate) brief: String,
+    #[serde(default)] pub(crate) departments: Vec<String>,
+    #[serde(default)] pub(crate) full_team: bool,
+    #[serde(default)] pub(crate) research_query: Option<String>,
+    #[serde(default = "default_qa")] pub(crate) qa: String,
+    #[serde(default)] pub(crate) max_tasks: Option<usize>,
+    #[serde(default)] pub(crate) difficulty: String,
+    #[serde(default)] pub(crate) parallel_concepts: bool,
+    #[serde(default)] pub(crate) title: String,
+    pub(crate) due_utc: Option<String>,
+    pub(crate) start_utc: Option<String>,
+    #[serde(skip_serializing)] pub(crate) preview_hash: Option<String>,
+    #[serde(skip)] pub(crate) solo: bool,
 }
 fn default_qa()->String {"pair".into()}
 #[derive(Serialize)]
-struct Work { agent: &'static str, phase: &'static str, prompt: String, deps: Vec<usize>, concept: Option<&'static str> }
+pub(crate) struct Work { agent: &'static str, phase: &'static str, prompt: String, deps: Vec<usize>, concept: Option<&'static str> }
 
-fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
+pub(crate) fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
     if m.full_team && !m.departments.is_empty() { return Err("Choose full_team or explicit departments, not both".into()); }
     if m.full_team {return Ok(DEPTS.iter().copied().filter(|a| *a!="researcher" || m.research_query.is_some()).collect());}
     if !m.departments.is_empty() {
@@ -37,7 +38,10 @@ fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
         return Ok(DEPTS.iter().copied().filter(|x|unique.contains(x) || (*x=="researcher" && m.research_query.is_some())).collect());
     }
     let q=m.brief.to_ascii_lowercase();
-    let has=|words:&[&str]| words.iter().any(|w|q.contains(w));
+    let has=|words:&[&str]| words.iter().any(|w| {
+        if w.len() <= 3 { q.split(|c: char| !c.is_ascii_alphanumeric()).any(|s| s == *w) }
+        else { q.contains(w) }
+    });
     let mut d=Vec::new();
     if m.research_query.is_some(){d.push("researcher");}
     if has(&["summary","summarize","checklist","documentation","error log"]) {d.push("freellmapi-light");}
@@ -55,7 +59,7 @@ fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
     }
     Ok(DEPTS.iter().copied().filter(|a|d.contains(a)).collect())
 }
-fn role_scope(a:&str)->&'static str {
+pub(crate) fn role_scope(a:&str)->&'static str {
     if let Some(s)=departments::scope(a){return s;}
     match a {
         "researcher"=>"Find public source evidence and reference links, distinguish suggestions from verified facts.",
@@ -68,6 +72,9 @@ fn role_scope(a:&str)->&'static str {
         "sfx-designer"=>"Own audio cue design, synchronization, mix and spatial guidance. Respond to VFX timing if assigned.",
         _=>"Review supplied evidence only from the assigned simulated player perspective; no changes or claims of actual testing.",
     }
+}
+pub(crate) fn can_assist(agent: &str) -> bool {
+    DEPTS.contains(&agent) && agent != "researcher"
 }
 fn build(m:&Mission)->Result<Vec<Work>,String> {
     if m.brief.trim().is_empty() || m.brief.len()>2400 {return Err("Mission brief must be 1–2400 bytes".into());}
@@ -87,6 +94,11 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
         w.push(Work{agent,phase,prompt,deps,concept});
         i
     };
+    if m.solo {
+        let owner = *d.first().ok_or("Solo mission needs one owner")?;
+        add(owner, "planning", format!("{} Return one consolidated proposal with current evidence, exact acceptance checks and remaining risks. Preserve unrelated work. Do not claim unexecuted testing or changes.", role_scope(owner)), vec![], None);
+        return Ok(w);
+    }
     let mut plan:Vec<(&str,usize)>=vec![];
     let mut concepts = Vec::new();
     if m.parallel_concepts {
@@ -146,7 +158,7 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
     Ok(w)
 }
 
-fn prepare(a: &App, m: &mut Mission) -> ResultApi<(Vec<Work>, String)> {
+pub(crate) fn prepare(a: &App, m: &mut Mission) -> ResultApi<(Vec<Work>, String)> {
     m.brief = providers::redact(a, m.brief.trim().to_owned());
     m.title = providers::redact(a, m.title.trim().to_owned());
     if m.title.len() > 120 || m.title.contains(['\r', '\n']) {
@@ -192,10 +204,17 @@ pub async fn create(State(a):State<App>,h:HeaderMap,Json(mut m):Json<Mission>)->
     if m.preview_hash.as_ref().is_some_and(|actual| *actual != expected) {
         return Err(ApiError(StatusCode::CONFLICT, "Preview the changed mission before creating it".into()));
     }
-    let count=work.len();
-    let mut db=a.db.lock().map_err(internal)?;
-    let tx=db.transaction().map_err(internal)?;
-    validate_schedule(&tx, &m)?;
+    let mut db = a.db.lock().map_err(internal)?;
+    let tx = db.transaction().map_err(internal)?;
+    let (wid, ids) = persist(&tx, &m, work, &expected)?;
+    tx.commit().map_err(internal)?;
+    let count = ids.len();
+    Ok((StatusCode::ACCEPTED,Json(json!({"workflow":wid,"tasks":ids,"planned_tasks":count,"state":"planning","note":"Delivery waits for boss approval; existing daily provider budget still applies."}))))
+}
+
+pub(crate) fn persist(tx: &Connection, m: &Mission, work: Vec<Work>, expected: &str) -> ResultApi<(i64, Vec<i64>)> {
+    let count = work.len();
+    validate_schedule(tx, m)?;
     let duplicate: Option<i64> = tx.query_row(
         "SELECT m.workflow_id FROM studio_mission_metadata meta JOIN studio_missions m USING(workflow_id)
          WHERE meta.fingerprint=?1 AND m.state IN ('planning','approved') ORDER BY m.workflow_id DESC LIMIT 1",
@@ -209,7 +228,7 @@ pub async fn create(State(a):State<App>,h:HeaderMap,Json(mut m):Json<Mission>)->
     let title = if m.title.is_empty() { "Roblox studio mission" } else { &m.title };
     tx.execute("INSERT INTO workflows(title) VALUES(?1)",[title]).map_err(internal)?;
     let wid=tx.last_insert_rowid();
-    tx.execute("INSERT INTO studio_missions(workflow_id,brief,task_limit) VALUES(?1,?2,?3)",params![wid,workflow::redact(&m.brief),task_limit(&m) as i64]).map_err(internal)?;
+    tx.execute("INSERT INTO studio_missions(workflow_id,brief,task_limit) VALUES(?1,?2,?3)",params![wid,workflow::redact(&m.brief),task_limit(m) as i64]).map_err(internal)?;
     tx.execute(
         "INSERT INTO studio_mission_metadata(workflow_id,title,due_utc,start_utc,fingerprint) VALUES(?1,?2,?3,?4,?5)",
         params![wid, title, m.due_utc, m.start_utc, expected],
@@ -226,10 +245,10 @@ pub async fn create(State(a):State<App>,h:HeaderMap,Json(mut m):Json<Mission>)->
         for d in t.deps {tx.execute("INSERT INTO dependencies(task_id,requires_id) VALUES(?1,?2)",params![id,ids[d]]).map_err(internal)?;}
         ids.push(id);
     }
-    tx.commit().map_err(internal)?;
-    Ok((StatusCode::ACCEPTED,Json(json!({"workflow":wid,"tasks":ids,"planned_tasks":count,"state":"planning","note":"Delivery waits for boss approval; existing daily provider budget still applies."}))))
+    Ok((wid, ids))
 }
-fn rows(db:&Connection,id:i64)->ResultApi<Vec<Value>>{
+
+pub(crate) fn rows(db:&Connection,id:i64)->ResultApi<Vec<Value>>{
     let mut q=db.prepare(
         "SELECT t.id,t.agent,sm.phase,t.status,t.prompt,t.result,c.label,
           (SELECT json_group_array(requires_id) FROM dependencies WHERE task_id=t.id)
@@ -242,10 +261,10 @@ fn rows(db:&Connection,id:i64)->ResultApi<Vec<Value>>{
     }).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
     Ok(v)
 }
-fn phase_rows(rows:&[Value],phase:&str)->Vec<Value>{rows.iter().filter(|r|r["phase"].as_str()==Some(phase)).cloned().collect()}
-fn snapshot(rows:&[Value])->String{hash(&json!(rows).to_string())}
-fn plan_ready(p:&[Value])->bool{!p.is_empty() && p.iter().all(|r|r["status"].as_str()==Some("completed"))}
-fn delivery_ready(p:&[Value])->bool{p.iter().all(|r|matches!(r["status"].as_str(),Some("completed"|"awaiting_approval"|"approved"|"rejected"|"deferred")))}
+pub(crate) fn phase_rows(rows:&[Value],phase:&str)->Vec<Value>{rows.iter().filter(|r|r["phase"].as_str()==Some(phase)).cloned().collect()}
+pub(crate) fn snapshot(rows:&[Value])->String{hash(&json!(rows).to_string())}
+pub(crate) fn plan_ready(p:&[Value])->bool{!p.is_empty() && p.iter().all(|r|r["status"].as_str()==Some("completed"))}
+pub(crate) fn delivery_ready(p:&[Value])->bool{p.iter().all(|r|matches!(r["status"].as_str(),Some("completed"|"awaiting_approval"|"approved"|"rejected"|"deferred")))}
 fn state(db:&Connection,id:i64)->ResultApi<String>{
     db.query_row("SELECT state FROM studio_missions WHERE workflow_id=?1",[id],|r|r.get(0)).optional().map_err(internal)?.ok_or_else(||ApiError(StatusCode::NOT_FOUND,"Mission not found".into()))
 }
@@ -299,9 +318,11 @@ pub async fn status(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>)->ResultA
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Decision {phase:String,decision:String,snapshot_hash:String}
+pub struct Decision {phase:String,decision:String,snapshot_hash:String,feedback:Option<String>}
 pub async fn decision(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(d):Json<Decision>)->ResultApi<Json<Value>>{
     auth(&a,&h)?;
+    let feedback = providers::redact(&a,d.feedback.unwrap_or_default().trim().to_owned());
+    if feedback.len()>1000 {return Err(bad("CEO feedback is limited to 1000 bytes"));}
     let mut db=a.db.lock().map_err(internal)?;let tx=db.transaction().map_err(internal)?;
     let current=state(&tx,id)?;let all=rows(&tx,id)?;let p=phase_rows(&all,"planning");let out=phase_rows(&all,"delivery");
     let next=match(d.phase.as_str(),d.decision.as_str()){
@@ -316,6 +337,9 @@ pub async fn decision(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(d)
     if matches!(next,"rejected"|"delivery_rejected"){
         tx.execute("UPDATE tasks SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END WHERE id IN (SELECT task_id FROM studio_mission_tasks WHERE workflow_id=?1) AND status IN ('queued','running')",[id]).map_err(internal)?;
     }
+    tx.execute("INSERT INTO company_reviews(workflow_id,phase,decision,snapshot,feedback)
+        SELECT workflow_id,?2,?3,?4,?5 FROM company_revisions WHERE workflow_id=?1",
+        params![id,d.phase,d.decision,d.snapshot_hash,feedback]).map_err(internal)?;
     tx.commit().map_err(internal)?;
     Ok(Json(json!({"workflow":id,"state":next,"changes_applied":false,"mock":a.mock})))
 }

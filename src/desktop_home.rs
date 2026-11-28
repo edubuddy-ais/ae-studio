@@ -101,7 +101,7 @@ impl Studio {
         }
     }
 
-    fn project_name(&self) -> String {
+    pub(super) fn project_name(&self) -> String {
         let project = self.data("project");
         if project["mock"] == true {
             return "Mock workspace".into();
@@ -119,6 +119,7 @@ impl Studio {
             self.page = page;
             self.page_transition = Some(Instant::now());
             match page {
+                0 => self.refresh_chat(),
                 2 if self.workflow_tab == 3 => self.refresh_company(),
                 2 if self.workflow_tab == 4 => self.refresh_checkpoints(),
                 2 => {
@@ -349,6 +350,7 @@ impl Studio {
                 });
             }
         });
+        self.company_chat(ui);
         let tasks = items(&self.data("tasks"));
         let width = ui.available_width();
         if width >= 890.0 {

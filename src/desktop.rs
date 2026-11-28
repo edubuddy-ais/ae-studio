@@ -3,6 +3,8 @@
 mod home;
 #[path = "desktop_company.rs"]
 mod company_ui;
+#[path = "desktop_chat.rs"]
+mod chat_ui;
 #[path = "desktop_collaboration.rs"]
 mod collaboration_ui;
 #[path = "desktop_checkpoints.rs"]
@@ -142,6 +144,7 @@ struct Studio {
     plan_source: String,
     workflow_tab: usize,
     company: company_ui::CompanyPanel,
+    chat: chat_ui::CompanyChat,
     collaboration: collaboration_ui::Collaboration,
     checkpoints: checkpoint_ui::CheckpointPanel,
     brain_tab: usize,
@@ -243,6 +246,7 @@ impl Studio {
             plan_source: String::new(),
             workflow_tab: 0,
             company: company_ui::CompanyPanel::default(),
+            chat: chat_ui::CompanyChat::default(),
             collaboration: collaboration_ui::Collaboration::default(),
             checkpoints: checkpoint_ui::CheckpointPanel::default(),
             brain_tab: 0,
@@ -328,6 +332,7 @@ impl Studio {
             self.send(tag, path, None)
         }
         match self.page {
+            0 => self.refresh_chat(),
             2 if self.workflow_tab == 3 => self.refresh_company(),
             2 if self.workflow_tab == 4 => self.refresh_checkpoints(),
             2 => {
@@ -385,7 +390,7 @@ impl Studio {
                         if self.pending == 0 {
                             self.refresh();
                         }
-                    } else if self.collaboration_reply(&r.tag, &v) {
+                    } else if self.chat_reply(&r.tag, &v) || self.collaboration_reply(&r.tag, &v) {
                         continue;
                     } else if self.checkpoint_reply(&r.tag, &v) {
                         continue;

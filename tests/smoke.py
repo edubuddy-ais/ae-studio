@@ -163,6 +163,36 @@ with tempfile.TemporaryDirectory() as td:
         assert code==200
         with wave.open(str(audio['path']),'rb') as sample:
             assert (sample.getnchannels(), sample.getframerate(), sample.getnframes())==(1,22050,4410)
+        assert req('/v1/queue/pause',{'paused':True})[0]==200
+        chat = '/v1/company/chat'
+        draft = {'instruction':'Improve the visuals and make Roblox combat feel more satisfying'}
+        assert req(chat,draft,token=None)[0]==401
+        assert req(chat,dict(draft,references=['../private.txt']))[0]==400
+        code, first = req(chat,draft)
+        assert code==202, first
+        thread = f"{chat}/{first['thread']}"
+        talk = req(thread)[1]
+        assert talk['owner']=='CEO' and talk['stage']=='paused' and talk['context']['studio_inspection']=='not_run'
+        owners = {t['agent'] for t in talk['tasks']}
+        assert {'creative-director','technical-artist','artist','codex','claude','vfx-designer','sfx-designer'} <= owners
+        assert len(owners)<24
+        code, other = req(chat,{'instruction':'Create a gamepass icon','mode':'solo'})
+        assert code==202 and len(other['tasks'])==1
+        assert req(f"{chat}/{other['thread']}")[1]['tasks'][0]['agent']=='artist'
+        correction = {'instruction':'Focus on the mobile combat HUD', 'mode':'economy', 'thread':first['thread']}
+        assert req(chat,dict(correction,expected_revision=0))[0]==409
+        code, next_revision = req(chat,dict(correction,expected_revision=1))
+        assert code==202 and next_revision['revision']==2
+        previous=f"/v1/studio/missions/{first['workflow']}"
+        superseded=req(previous)[1]
+        assert superseded['state']=='superseded'
+        assert all(t['status']=='cancelled' for t in superseded['tasks'])
+        assert req(previous+'/decision',{'phase':'plan','decision':'approve','snapshot_hash':talk['plan_hash']})[0]==409
+        assert req(thread+'/control',{'expected_revision':1,'command':'stop'})[0]==409
+        assert req(thread+'/control',{'expected_revision':2,'command':'pause'})[0]==200
+        assert req('/v1/queue/pause',{'paused':False})[0]==200
+        time.sleep(1.3)
+        assert req(thread)[1]['paused'] and all(t['status']=='queued' for t in req(thread)[1]['tasks'])
         server.terminate()
         server.wait(timeout=10)
         for override in ({'NEXUS_MOCK':'0'}, {'NEXUS_VAULT':str(pathlib.Path(td)/'other-vault')}):
@@ -175,6 +205,12 @@ with tempfile.TemporaryDirectory() as td:
             except OSError:time.sleep(.1)
         else: raise RuntimeError('Server did not restart')
         assert req(p)[1]['status']=='approved'
+        restored = req(thread)[1]
+        assert restored['revision']==2 and restored['paused'] and len(restored['messages'])==2
+        assert req(thread+'/control',{'expected_revision':2,'command':'resume'})[0]==200
+        assert req(thread+'/control',{'expected_revision':2,'command':'stop'})[0]==200
+        assert req(thread)[1]['state']=='cancelled'
+        assert req(f"{chat}/{other['thread']}")[1]['state']=='planning'
         subprocess.check_call([binary,'key-revoke','1'],env=env)
         assert req('/v1/agents')[0]==401
         print('HTTP smoke test passed')

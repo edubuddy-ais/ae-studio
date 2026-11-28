@@ -1,5 +1,15 @@
 # Ae Studio company mode — owner-directed missions
 
+## Start from Company chat
+
+Open **Overview → Company chat** and describe the Roblox outcome. Automatic routing selects owners and uses the existing mission queue. **Solo** sends one proposal assignment. **Economy** limits the roster and task count. **Team** runs the relevant department discussion. **Quality** adds relevant review assignments.
+
+The chat saves each CEO instruction and links it to its mission revision. A follow-up starts a new revision of that conversation and supersedes any unfinished predecessor. Previous records and other missions are retained. Pause stops new assignments for that mission. Stop cancels its outstanding tasks. Approve the current plan and delivery from the chat. Optional CEO decision notes are available to later assignments in the same conversation as reference.
+
+The initial scan records known local project files without executing them. The attachments control accepts up to four project-relative image or text paths. Text excerpts are bounded and credential-redacted. PNG and JPEG previews check the saved file fingerprint. Use **Inspect read-only Studio status** to call compatible, allowlisted status tools. A maintainer can enable that read by default with `AE_COMPANY_STUDIO_STATUS=1` and a trusted `AE_MCP_CONFIG`. The inspection records an observed, blocked or skipped outcome. Gameplay tests and asset changes use their existing controls and approvals.
+
+Team and Quality missions allow at most two one-step specialist requests. Assistance may add an unused role within the existing task cap. The requesting agent and dependency come from the queue. Requests grant no tool permissions or public search access.
+
 ## Run a mission from the desktop
 
 Open **Workflow → Company**. Enter a milestone and brief with acceptance criteria, then preview assignments before creating the mission. The preview shows the owners, dependencies and task count without using model calls. Complex briefs add QA and release review when automatic delegation is selected. The optional independent concept tasks can be compared side by side in the Meeting Room.

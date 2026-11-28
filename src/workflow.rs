@@ -270,6 +270,7 @@ pub fn retrieve(a: &App, id: i64, t: &NewTask) -> Result<String, String> {
     };
     let context = context(a, t, &notes, &profile, &handbook);
     let db = a.db.lock().map_err(|_| "Database lock".to_string())?;
+    let evidence = company_chat::task_context(&db, id)?;
     db.execute(
         "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'academy',?2),(?1,'retrieve',?3)",
         params![
@@ -279,7 +280,7 @@ pub fn retrieve(a: &App, id: i64, t: &NewTask) -> Result<String, String> {
         ],
     )
     .map_err(|e| e.to_string())?;
-    Ok(format!("{context}\n{prior}"))
+    Ok(format!("{context}\n{evidence}\n{prior}"))
 }
 pub fn redact(s: &str) -> String {
     let known = [
@@ -377,6 +378,9 @@ pub fn finish(
         params![status, result, id],
     )
     .map_err(internal)?;
+    if status == "completed" && !external && !a.mock {
+        company_chat::queue_assistance(&tx, id, &result)?;
+    }
     tx.commit().map_err(internal)?;
     Ok(status.to_string())
 }

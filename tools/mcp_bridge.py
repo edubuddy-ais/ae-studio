@@ -18,7 +18,8 @@ def expand_path(value, environment):
 
 PLAY_TOOLS = {'list_roblox_studios','get_studio_state','start_stop_play','get_console_output','screen_capture','character_navigation','user_keyboard_input','user_mouse_input','inspect_instance','search_game_tree','script_read'}
 class Client:
-    def __init__(self, spec):
+    def __init__(self, spec, initialize_timeout=90):
+        self.initialize_timeout = initialize_timeout
         command=spec['command']; args=spec.get('args',[])
         if not isinstance(command,str) or not isinstance(args,list) or not all(isinstance(a,str) for a in args): raise ValueError('Invalid owner configuration')
         environment = {k:v for k,v in os.environ.items() if k.upper() not in SECRET_NAMES}
@@ -72,7 +73,7 @@ class Client:
                 self.p.stdin.write(json.dumps(reply)+'\n'); self.p.stdin.flush()
     def __enter__(self):
         try:
-            r=self.request('initialize',{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'Ae Studio','version':'0.4.0'}})
+            r=self.request('initialize',{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'Ae Studio','version':'0.4.0'}},timeout=self.initialize_timeout)
             if r.get('protocolVersion') not in ('2024-11-05','2025-03-26','2025-06-18','2025-11-25'):raise RuntimeError('Unsupported negotiated protocol')
             self.send('notifications/initialized');return self
         except BaseException:

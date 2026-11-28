@@ -59,7 +59,16 @@ def fixture_gateway():
             elif isinstance(prompt, str) and "AV discussion 4/4." in prompt:
                 content = {"status": "ready", "cues": [{"kind": "slash", "start": .1,
                            "duration": .3, "gain": .7, "seed": 42}], "handoff": "Fixture cue."}
-            self.send_json({"choices": [{"message": {"content": json.dumps(content)}}]})
+            response = json.dumps(content)
+            if isinstance(prompt, str) and "silver badge" in prompt and "Discuss interfaces" in prompt:
+                response += "\nAE_ASSISTANCE "+json.dumps({
+                    "expertise":"creative-director","reason":"Validate palette consistency",
+                    "context":"Silver badge concept","deliverable":"One palette constraint","estimated_requests":1})
+            elif isinstance(prompt, str) and "Bounded internal advisory request" in prompt:
+                response += "\nAE_ASSISTANCE "+json.dumps({
+                    "expertise":"qa-engineer","reason":"Loop prevention test",
+                    "context":"Resource scope","deliverable":"Additional advice","estimated_requests":1})
+            self.send_json({"choices": [{"message": {"content": response}}]})
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
         thread = threading.Thread(target=server.serve_forever)
@@ -73,6 +82,7 @@ def fixture_gateway():
 
 @contextmanager
 def live_backend(binary, folder, gateway_port):
+    from test_mcp import FAKE
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -86,6 +96,14 @@ def live_backend(binary, folder, gateway_port):
         env.pop(name, None)
     for route in ("AE_ARTIST_ROUTE", "AE_VFX_DESIGNER_ROUTE", "AE_SFX_DESIGNER_ROUTE", "AE_SPECIALIST_ROUTE"):
         env.pop(route, None)
+    mcp = folder / "fixture-studio.py"
+    mcp.write_text(FAKE, encoding="utf-8")
+    mcp_config = folder / "mcp.json"
+    mcp_config.write_text(json.dumps({"mcpServers":{"Roblox_Studio":{
+        "command":sys.executable,"args":[str(mcp)],"allowedTools":["get_studio_state"]
+    }}}),encoding="utf-8")
+    env["AE_MCP_CONFIG"] = str(mcp_config)
+    env["AE_PYTHON_EXE"] = sys.executable
     if os.name != "nt":
         cli = folder / "codex-fixture"
         cli.write_text(
@@ -214,6 +232,50 @@ def check_collaboration(req, folder):
     print("Company approval ledger, actual PNG/WAV rendering and local Roblox staging passed")
 
 
+def check_company_chat(req, folder, calls):
+    source = folder/"project"/"Lighting.txt"
+    source.write_text("Expected approved lighting: warm amber with neutral shadows.",encoding="utf-8")
+    req("/v1/queue/pause", {"paused": True})
+    result = req("/v1/company/chat", {"instruction":"Improve the Roblox visuals", "mode":"solo",
+                 "references":["Lighting.txt"],"inspect_studio":True}, status=202)
+    path = f"/v1/company/chat/{result['thread']}"
+    detail = req(path)
+    assert len(detail["tasks"]) == 1 and detail["tasks"][0]["agent"] == "creative-director"
+    assert detail["context"]["references"][0]["path"] == "Lighting.txt"
+    assert detail["context"]["studio_inspection"] == "observed", detail["context"]
+    assert detail["context"]["studio_status"] == [{"tool":"get_studio_state","text":"fixture only"}]
+    before = len(calls)
+    req("/v1/queue/pause", {"paused": False})
+    detail = wait_until(req, path, lambda state: state["plan_ready"])
+    request = calls[-1]["messages"][-1]["content"]
+    assert len(calls) == before+1 and "warm amber with neutral shadows" in request
+    assert "Ae Studio Academy handbook for creative-director" in request
+    assert "fixture only" in request
+    assert "Fixture output" in detail["tasks"][0]["result"]
+    decision = f"/v1/studio/missions/{result['workflow']}/decision"
+    req(decision,{"phase":"plan","decision":"approve","snapshot_hash":detail["plan_hash"]})
+    final = req(path)
+    assert final["delivery_ready"] and final["actual_game_changes_verified"] is False
+    req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":final["delivery_hash"]})
+    assert req(path)["stage"] == "completed" and len(calls) == before+1
+    print("CEO chat routed the actual project reference and Academy handbook to one loopback model call")
+    collab = req("/v1/company/chat",{"instruction":"Create a gamepass icon with a silver badge","mode":"team"},status=202)
+    collaborate = f"/v1/company/chat/{collab['thread']}"
+    ready = wait_until(req, collaborate, lambda state: state["plan_ready"])
+    assert len(ready["tasks"]) == 3 and len(ready["assistance"]) == 1
+    assert ready["assistance"][0]["expertise"] == "creative-director"
+    assert any(e["kind"]=="academy" for e in ready["trace"])
+    assert all(t["agent"]!="qa-engineer" for t in ready["tasks"])
+    decision = f"/v1/studio/missions/{collab['workflow']}/decision"
+    req(decision,{"phase":"plan","decision":"approve","snapshot_hash":ready["plan_hash"],
+         "feedback":"Use a matte finish and keep the badge outline readable"})
+    final = wait_until(req,collaborate,lambda state:state["delivery_ready"])
+    request = calls[-1]["messages"][-1]["content"]
+    assert "Use a matte finish" in request and "Approved planning handoff from creative-director" in request
+    assert final["reviews"][0]["decision"] == "approve"
+    print("Bounded specialist assistance and CEO review notes reached the delivery task")
+
+
 def check_checkpoints(req, folder):
     project = folder / "project"
     scripts = project / "src"
@@ -328,6 +390,11 @@ def main():
             req("/v1/providers/activate", {"provider": "freellmapi", "model": MODELS[0],
                                          "confirm_free": True, "discovery": checked["discovery"]})
             selected = req("/v1/tools/begin", {"tool": "blender"})
+            boss = req("/v1/company/chat", {"instruction":"Review lighting configuration", "mode":"solo",
+                      "inspect_studio":True}, status=202)
+            path = f"/v1/company/chat/{boss['thread']}"
+            assert req(path)["context"]["studio_inspection"] == "blocked"
+            req(path+"/control", {"command":"stop","expected_revision":1})
             req("/v1/tools/begin", {"tool": "mcp-list"}, status=409)
             req("/v1/queue/pause", {"paused": False}, status=409)
             play = {"agent": "pc-8-10", "scenario": "Check movement and stability", "device": "pc"}
@@ -356,6 +423,7 @@ def main():
                 assert len(secrets) == (1 if os.name == "nt" else 0)
                 assert all(KEY.encode() not in row[0] for row in secrets)
             check_collaboration(req, folder)
+            check_company_chat(req, folder, sent)
     print("Live local workflow, vault, profiles, external tool exclusion and vision fixture passed")
 
 
