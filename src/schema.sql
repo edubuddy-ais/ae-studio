@@ -1,0 +1,7 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS workflows(id INTEGER PRIMARY KEY,title TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workflow_steps(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),workflow_id INTEGER NOT NULL REFERENCES workflows(id));
+CREATE TABLE IF NOT EXISTS dependencies(task_id INTEGER NOT NULL REFERENCES tasks(id),requires_id INTEGER NOT NULL REFERENCES tasks(id),PRIMARY KEY(task_id,requires_id),CHECK(task_id>requires_id));
+CREATE TABLE IF NOT EXISTS task_resources(task_id INTEGER NOT NULL REFERENCES tasks(id),resource TEXT NOT NULL,PRIMARY KEY(task_id,resource));
+CREATE TABLE IF NOT EXISTS memory_events(id INTEGER PRIMARY KEY,task_id INTEGER REFERENCES tasks(id),kind TEXT NOT NULL,detail TEXT NOT NULL,created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),path TEXT NOT NULL,base_hash TEXT NOT NULL,content TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',old_content TEXT,applied_hash TEXT);

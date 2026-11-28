@@ -1,0 +1,263 @@
+use super::*;
+
+pub async fn project(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let db = a.db.lock().map_err(internal)?;
+    let paused = workflow::is_paused(&db).map_err(internal)?;
+    Ok(Json(
+        json!({"project":a.project,"vault":a.vault,"knowledge":a.knowledge,"data":root(),"mock":a.mock,"paused":paused}),
+    ))
+}
+// Bounded inventory; contents aren't sent to providers by the scan.
+pub async fn scan(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let files=tokio::task::spawn_blocking(move||{
+        let mut result=Vec::new();
+        for e in WalkDir::new(&a.project).follow_links(false).max_depth(10).into_iter()
+            .filter_entry(|e|{let n=e.file_name().to_string_lossy(); !n.starts_with('.') && !["node_modules","target","data"].contains(&n.as_ref())})
+            .filter_map(Result::ok).take(10000) {
+            if !e.file_type().is_file() || !within(e.path(),&a.project) {continue}
+            let ext=e.path().extension().and_then(|x|x.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !["lua","luau","json","md","txt","blend","fbx","glb","obj","png","jpg","jpeg","wav","ogg","mp3","rbxl","rbxlx","rbxm","rbxmx","mp4"].contains(&ext.as_str()){continue}
+            if let Ok(m)=e.metadata(){result.push(json!({"path":e.path().strip_prefix(&a.project).unwrap_or(e.path()),"kind":ext,"bytes":m.len()}));}
+            if result.len()>=500{break}
+        } result
+    }).await.map_err(internal)?;
+    Ok(Json(json!(files)))
+}
+#[derive(Deserialize)]
+pub struct Draft {
+    prompt: String,
+    agent: String,
+}
+pub async fn draft(
+    State(a): State<App>,
+    h: HeaderMap,
+    Json(d): Json<Draft>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    if !["claude", "codex", "gemini"].contains(&d.agent.as_str())
+        || d.prompt.trim().is_empty()
+        || d.prompt.len() > 16000
+    {
+        return Err(bad("Select a lead and describe the feature"));
+    }
+    let prompt=format!("Create a dependency-ordered workflow for this user request. Return ONLY a JSON object matching {{\"title\":\"...\",\"steps\":[{{\"agent\":\"claude\",\"prompt\":\"precise work and acceptance criteria\",\"skills\":[],\"depends_on\":[],\"resources\":[\"models/weapon.blend\"]}}]}}. Agents: claude for modeling and design, codex for code, gemini for UI and references. One owner per step, at most 12 steps, dependencies are earlier zero-based indexes. No edits; owner must review the plan before it runs. Keep steps distinct, include review and tests as appropriate, do not claim execution. Request:\n{}",d.prompt);
+    let id = enqueue(
+        &a,
+        &NewTask {
+            agent: d.agent,
+            prompt,
+            skills: vec![],
+        },
+    )?;
+    Ok(Json(
+        json!({"id":id,"status":"queued","note":"Review JSON result and submit to /v1/workflows explicitly"}),
+    ))
+}
+pub async fn retry(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let db = a.db.lock().map_err(internal)?;
+    // Requeue the same ID to preserve dependency edges. Only failed/cancelled tasks.
+    let n: i64 = db
+        .query_row(
+            "SELECT count(*) FROM tasks WHERE status IN ('queued','running','cancelling')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(internal)?;
+    if n >= 40 {
+        return Err(bad("Queue full"));
+    }
+    let n=db.execute("UPDATE tasks SET status='queued',result=NULL,decision=NULL WHERE id=?1 AND status IN ('failed','cancelled')",[id]).map_err(internal)?;
+    if n == 0 {
+        return Err(bad("Only failed or cancelled tasks may be retried"));
+    }
+    Ok(Json(json!({"id":id,"status":"queued"})))
+}
+pub async fn stop(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let mut db = a.db.lock().map_err(internal)?;
+    let tx = db.transaction().map_err(internal)?;
+    tx.execute("INSERT INTO settings(name,value) VALUES('paused','1') ON CONFLICT(name) DO UPDATE SET value='1'",[]).map_err(internal)?;
+    let n = tx
+        .execute(
+            "UPDATE tasks SET status='cancelling' WHERE status='running'",
+            [],
+        )
+        .map_err(internal)?;
+    let external = tx
+        .execute(
+            "UPDATE tasks SET status='external_cancelling' WHERE status='external_running'",
+            [],
+        )
+        .map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(Json(
+        json!({"paused":true,"cancelling":n,"external_cancelling":external,"note":"Stops local task future. Remote requests may already have consumed quota; external Studio jobs must be stopped independently."}),
+    ))
+}
+fn cancelled(a: &App, id: i64) -> bool {
+    a.db.lock()
+        .ok()
+        .and_then(|db| {
+            db.query_row("SELECT status FROM tasks WHERE id=?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok()
+        })
+        .map(|s| s != "running")
+        .unwrap_or(true)
+}
+pub async fn run_interruptible(
+    a: &App,
+    id: i64,
+    t: &NewTask,
+    prompt: String,
+) -> Result<String, String> {
+    if cancelled(a, id) {
+        return Err("Cancelled by owner".into());
+    }
+    let run = run_task(a, t, prompt);
+    tokio::pin!(run);
+    loop {
+        tokio::select! {r=&mut run=>{return if cancelled(a,id){Err("Cancelled by owner".into())}else{r}},_ = tokio::time::sleep(Duration::from_millis(300))=>{if cancelled(a,id){return Err("Cancelled by owner".into())}}}
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ExternalBegin {
+    agent: String,
+    scenario: String,
+    device: String,
+}
+pub async fn external_begin(
+    State(a): State<App>,
+    h: HeaderMap,
+    Json(d): Json<ExternalBegin>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    if a.mock
+        || !tester(&d.agent)
+        || !d.agent.starts_with(&format!("{}-", d.device))
+        || !["pc", "mobile"].contains(&d.device.as_str())
+        || d.scenario.trim().is_empty()
+        || d.scenario.len() > 6000
+    {
+        return Err(bad("Invalid live tester profile"));
+    }
+    let t = NewTask {
+        agent: d.agent,
+        prompt: format!(
+            "Owner-authorized {} input simulation: {}",
+            d.device, d.scenario
+        ),
+        skills: vec!["roblox-playtesting".into()],
+    };
+    let id = {
+        let db = a.db.lock().map_err(internal)?;
+        if !workflow::is_paused(&db).map_err(internal)? {
+            return Err(bad("Pause the lead queue first"));
+        }
+        let active:i64=db.query_row("SELECT count(*) FROM tasks WHERE status IN ('running','cancelling','external_running','external_cancelling')",[],|r|r.get(0)).map_err(internal)?;
+        if active != 0 {
+            return Err(bad("Another task is active"));
+        }
+        db.execute(
+            "INSERT INTO tasks(agent,prompt,skills,status) VALUES(?1,?2,?3,'external_running')",
+            params![t.agent, t.prompt, json!(t.skills).to_string()],
+        )
+        .map_err(internal)?;
+        db.last_insert_rowid()
+    };
+    match workflow::retrieve(&a, id, &t) {
+        Ok(context) => Ok(Json(json!({"id":id,"context":workflow::redact(&context)}))),
+        Err(e) => {
+            if let Ok(db) = a.db.lock() {
+                let _=db.execute("UPDATE tasks SET status='failed',result='External context retrieval failed' WHERE id=?1",[id]);
+            }
+            Err(bad(e))
+        }
+    }
+}
+#[derive(Deserialize)]
+pub struct Reserve {
+    provider: String,
+}
+pub async fn external_reserve(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    Json(d): Json<Reserve>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    if !["groq", "freellmapi"].contains(&d.provider.as_str()) || a.mock {
+        return Err(bad("Free reviewer route required"));
+    }
+    {
+        let db = a.db.lock().map_err(internal)?;
+        let active: i64 = db
+            .query_row(
+                "SELECT count(*) FROM tasks WHERE id=?1 AND status='external_running'",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+        if active != 1 {
+            return Err(bad("External test not active"));
+        }
+    }
+    budget(&a, &d.provider).map_err(bad)?;
+    Ok(Json(json!({"reserved":true})))
+}
+#[derive(Deserialize)]
+pub struct ExternalFinish {
+    report: String,
+    success: bool,
+}
+pub async fn external_finish(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    Json(d): Json<ExternalFinish>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    if d.report.trim().is_empty() || d.report.len() > 48000 {
+        return Err(bad("Invalid report"));
+    }
+    let t = {
+        let db = a.db.lock().map_err(internal)?;
+        db.query_row("SELECT agent,prompt FROM tasks WHERE id=?1 AND status IN ('external_running','external_cancelling')",[id],|r|Ok(NewTask{agent:r.get(0)?,prompt:r.get(1)?,skills:vec![]})).optional().map_err(internal)?.ok_or_else(||bad("External test not active"))?
+    };
+    let status = if d.success {
+        "awaiting_approval"
+    } else {
+        "failed"
+    };
+    let status = workflow::finish(&a, id, &t, status, &d.report, true)?;
+    Ok(Json(json!({"id":id,"status":status})))
+}
+
+pub async fn external_check(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let db = a.db.lock().map_err(internal)?;
+    let active: i64 = db
+        .query_row(
+            "SELECT count(*) FROM tasks WHERE id=?1 AND status='external_running'",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(internal)?;
+    if active != 1 {
+        return Err(bad("External session stopped"));
+    }
+    Ok(Json(json!({"active":true})))
+}

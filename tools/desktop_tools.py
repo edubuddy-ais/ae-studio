@@ -1,0 +1,57 @@
+"""Explicit owner-run native desktop tool dispatch; no shell or model-chosen paths."""
+import json, os, pathlib, subprocess, sys, tempfile
+from mcp_bridge import Client, SECRET_NAMES
+from agent_playtest import run as playtest
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+CONFIG=ROOT/'config'/'mcp.json'
+DATA=pathlib.Path(os.environ.get('NEXUS_DATA','data')).resolve()
+SAFE_ENV={k:v for k,v in os.environ.items() if k.upper() not in SECRET_NAMES|{'AE_LOCAL_API_KEY','ROBLOX_API_KEY'}}
+
+def blender(scene,mode):
+    if mode not in ('inspect','preview','glb','fbx','generate'):raise ValueError('Unsupported Blender mode')
+    src=pathlib.Path(scene).resolve(strict=True)
+    if src.suffix.lower()!=('.json' if mode=='generate' else '.blend'):raise ValueError('Expected trusted scene or model specification')
+    DATA.mkdir(parents=True,exist_ok=True)
+    if mode=='preview':out=DATA/'desktop-preview.json';out.unlink(missing_ok=True)
+    else:
+        folder=DATA/'exports';folder.mkdir(exist_ok=True)
+        import uuid
+        out=folder/f'{src.stem}-{uuid.uuid4().hex[:10]}.{ {"inspect":"json","generate":"blend"}.get(mode,mode)}'
+    exe=os.environ.get('AE_BLENDER_EXE')
+    if not exe:
+        import shutil
+        exe=shutil.which('blender') or shutil.which('blender.exe')
+    if not exe:
+        choices=sorted((pathlib.Path(os.environ.get('ProgramFiles','C:/Program Files'))/'Blender Foundation').glob('Blender*/blender.exe'),reverse=True);exe=str(choices[0]) if choices else None
+    if not exe:raise ValueError('Set AE_BLENDER_EXE to your Blender executable')
+    args=[exe,'--background','--disable-autoexec']
+    if mode=='generate':args+=['--factory-startup','--python-exit-code','1','--python',str(ROOT/'tools'/'blender_generate.py'),'--',str(src),str(out)]
+    else:args +=[str(src),'--python-exit-code','1','--python',str(ROOT/'tools'/'blender_bridge.py'),'--',mode,str(out)]
+    subprocess.run(args,env=SAFE_ENV,check=True,timeout=180,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    if not out.is_file():raise RuntimeError('Blender did not create requested output')
+    return {'path':str(out),'mode':mode}
+
+def mcp(mode,server,filename=None):
+    spec=json.loads(CONFIG.read_text(encoding='utf-8-sig'))['mcpServers'][server]
+    # No agent chooses these arguments. The owner supplies and approves the entire call file.
+    with Client(spec) as c:
+        if mode=='mcp-list':return c.tools()
+        p=json.loads(pathlib.Path(filename).read_text(encoding='utf-8-sig'));name=p['tool']
+        if name not in set(spec.get('allowedTools',[])) or name not in {t['name'] for t in c.tools()}:raise ValueError('Tool not allowlisted or discovered')
+        if not isinstance(p.get('arguments'),dict):raise ValueError('Arguments must be an object')
+        result=c.call(name,p['arguments']);return result
+
+def main():
+    mode,*args=sys.argv[1:]
+    if mode=='blender':result=blender(*args)
+    elif mode in ('mcp-list','mcp-call'):result=mcp(mode,*args)
+    elif mode=='playtest':result=playtest(CONFIG,*args)
+    elif mode=='upload':
+        from roblox_upload import upload_spec
+        result=upload_spec(*args)
+    elif mode=='vfx':
+        from vfx_texture import generate
+        result=generate(*args)
+    else:raise ValueError('Unsupported desktop action')
+    print(json.dumps(result,ensure_ascii=False,indent=2))
+if __name__=='__main__':main()

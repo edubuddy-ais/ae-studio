@@ -1,0 +1,102 @@
+"""Standard-library HTTP integration smoke test. Expects a compiled binary."""
+import shutil, json, os, pathlib, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
+import wave
+binary = pathlib.Path(sys.argv[1]).resolve()
+root = pathlib.Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as td:
+    vault=pathlib.Path(td)/"vault"; shutil.copytree(root/"knowledge"/"vault",vault)
+    with socket.socket() as s:
+        s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
+    env = dict(os.environ, NEXUS_DATA=td, NEXUS_PORT=str(port), NEXUS_MOCK='1', NEXUS_KNOWLEDGE=str(root/'knowledge'), NEXUS_PROJECT=str(pathlib.Path(td)/'project'), NEXUS_VAULT=str(vault))
+    output=subprocess.check_output([binary,'key-create','test'],env=env,text=True)
+    key=output.splitlines()[-1]; assert key.startswith('nx_local_') and len(key)==73
+    server=subprocess.Popen([binary,'serve'],env=env,cwd=root,stdout=subprocess.DEVNULL)
+    def req(path,body=None,token=key):
+        headers={'Content-Type':'application/json'}
+        if token: headers['Authorization']='Bearer '+token
+        r=urllib.request.Request(f'http://127.0.0.1:{port}'+path,headers=headers,data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(r,timeout=3) as res: return res.status,json.load(res)
+        except urllib.error.HTTPError as e: return e.code,json.load(e)
+    try:
+        for _ in range(50):
+            try:
+                if req('/health',token=None)[0]==200:break
+            except OSError:time.sleep(.1)
+        else: raise RuntimeError('Server did not start')
+        duplicate = subprocess.run([binary,'serve'], env=dict(env,NEXUS_PORT='0'), capture_output=True, timeout=5)
+        assert duplicate.returncode != 0
+        assert req('/v1/agents',token=None)[0]==401
+        assert req('/v1/agents',token='invalid')[0]==401
+        assert len(req('/v1/agents')[1])==9
+        assert len(req('/v1/skills')[1])==8
+        assert req('/v1/memory/search',{'query':'animation'})[1]
+        assert req('/v1/tasks',{'agent':'pc-8-10','prompt':'Test controls','skills':['../escape']})[0]==400
+        assert req('/v1/playtests/begin',{'agent':'mobile-8-10','device':'mobile','scenario':'Test controls'})[0]==400
+        code,t=req('/v1/tasks',{'agent':'mobile-8-10','prompt':'Test animation controls','skills':['roblox-playtesting']}); assert code==202
+        p=f"/v1/tasks/{t['id']}"
+        for _ in range(40):
+            t=req(p)[1]
+            if t['status']=='awaiting_approval':break
+            time.sleep(.25)
+        else:raise AssertionError(t)
+        assert 'MOCK ONLY' in t['result']
+        events = [e for e in req('/v1/memory/events')[1] if e['task']==t['id']]
+        assert [e['kind'] for e in events]==['handoff','retrieve'],events
+        assert json.loads(events[1]['detail'])
+        assert 'Evidence classification: mock only' in (vault / events[0]['detail']).read_text(encoding='utf-8')
+        code,d=req(p+'/decision',{'decision':'approved'});assert code==200 and d['changes_applied'] is False
+        assert req(p+'/decision',{'decision':'rejected'})[0]==409
+        assert req('/v1/emergency-stop',{})[1]['paused'] is True
+        code, flow = req('/v1/workflows', {'title':'Mock file workflow','steps':[
+            {'agent':'codex','prompt':'Prepare a script','resources':['test.luau']},
+            {'agent':'claude','prompt':'Review the script','depends_on':[0],'resources':['test.luau']},
+        ]})
+        assert code == 202
+        first, second = flow['tasks']
+        assert req(f'/v1/tasks/{first}')[1]['status']=='queued'
+        assert req(f'/v1/tasks/{first}/cancel',{})[0]==200
+        assert req(f'/v1/tasks/{second}')[1]['status']=='queued'
+        assert req(f'/v1/tasks/{first}/retry',{})[0]==200
+        assert req('/v1/queue/pause',{'paused':False})[0]==200
+        for _ in range(40):
+            if req(f'/v1/tasks/{second}')[1]['status']=='completed':break
+            time.sleep(.25)
+        else: raise AssertionError('Dependent step did not complete')
+        assert req(f'/v1/tasks/{first}')[1]['status']=='completed'
+        assert req('/v1/project/file',{'path':'../test.luau'})[0]==400
+        base = req('/v1/project/file',{'path':'test.luau'})[1]['base_hash']
+        assert base == 'missing'
+        fixture = pathlib.Path(env['NEXUS_PROJECT'])/'test.luau'
+        assert req('/v1/proposals',{'task_id':t['id'],'path':'test.luau','base_hash':base,'content':'return 1\n'})[0]==400
+        code, proposal = req('/v1/proposals',{'task_id':first,'path':'test.luau','base_hash':base,'content':'return 1\n'})
+        assert code==200 and not fixture.exists()
+        proposal_path = f"/v1/proposals/{proposal['id']}"
+        fixture.write_text('return 2\n',encoding='utf-8')
+        assert req(proposal_path+'/apply',{})[0]==409
+        assert fixture.read_text(encoding='utf-8')=='return 2\n'
+        fixture.unlink()
+        assert req(proposal_path+'/apply',{})[0]==200
+        assert fixture.read_text(encoding='utf-8')=='return 1\n'
+        assert req(proposal_path+'/rollback',{})[0]==200 and not fixture.exists()
+        code, audio = req('/v1/sfx',{'kind':'impact','duration':0.2})
+        assert code==200
+        with wave.open(str(audio['path']),'rb') as sample:
+            assert (sample.getnchannels(), sample.getframerate(), sample.getnframes())==(1,22050,4410)
+        server.terminate()
+        server.wait(timeout=10)
+        for override in ({'NEXUS_MOCK':'0'}, {'NEXUS_VAULT':str(pathlib.Path(td)/'other-vault')}):
+            mismatched = subprocess.run([binary,'serve'], env=dict(env,**override), capture_output=True, text=True, timeout=5)
+            assert mismatched.returncode != 0 and 'separate NEXUS_DATA' in mismatched.stderr
+        server=subprocess.Popen([binary,'serve'],env=env,cwd=root,stdout=subprocess.DEVNULL)
+        for _ in range(50):
+            try:
+                if req('/health',token=None)[0]==200:break
+            except OSError:time.sleep(.1)
+        else: raise RuntimeError('Server did not restart')
+        assert req(p)[1]['status']=='approved'
+        subprocess.check_call([binary,'key-revoke','1'],env=env)
+        assert req('/v1/agents')[0]==401
+        print('HTTP smoke test passed')
+    finally:
+        server.terminate();server.wait(timeout=10)

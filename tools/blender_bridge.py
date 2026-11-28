@@ -1,0 +1,42 @@
+"""Run inside Blender background mode. Export real geometry and animation, not fake previews."""
+import bpy, sys, pathlib, json
+args=sys.argv[sys.argv.index('--')+1:]
+if len(args)!=2:raise ValueError('Usage: inspect|glb|fbx output_path')
+mode,path=args; out=pathlib.Path(path).resolve()
+if out.exists():raise FileExistsError(out)
+if mode=='inspect':
+    result={'objects':[{'name':o.name,'type':o.type,'vertices':len(o.data.vertices) if o.type=='MESH' else None,'polygons':len(o.data.polygons) if o.type=='MESH' else None} for o in bpy.context.scene.objects],'actions':[a.name for a in bpy.data.actions],'frame_range':[bpy.context.scene.frame_start,bpy.context.scene.frame_end]}
+    out.write_text(json.dumps(result,indent=2),encoding='utf-8')
+elif mode=='preview' and out.suffix.lower()=='.json':
+    # Small sampled, material-color triangle snapshot. Not a textured render.
+    from mathutils import Vector
+    deps=bpy.context.evaluated_depsgraph_get(); faces=[]; limit=3000
+    objs=[o for o in bpy.context.scene.objects if o.type=='MESH'][:150]
+    per=max(1,limit//max(1,len(objs)))
+    for o in objs:
+        ev=o.evaluated_get(deps);mesh=ev.to_mesh()
+        try:
+            mesh.calc_loop_triangles(); stride=max(1,(len(mesh.loop_triangles)+per-1)//per)
+            for j in range(0,len(mesh.loop_triangles),stride):
+                tri=mesh.loop_triangles[j]; mat=mesh.materials[tri.material_index] if tri.material_index<len(mesh.materials) else None
+                color=list(mat.diffuse_color[:3]) if mat else [0.65,0.65,0.65]
+                if mat and mat.use_nodes and mat.node_tree:
+                    node=next((n for n in mat.node_tree.nodes if n.type=='BSDF_PRINCIPLED'),None)
+                    if node:color=list(node.inputs['Base Color'].default_value[:3])
+                faces.append({'p':[list(ev.matrix_world@mesh.vertices[k].co) for k in tri.vertices],'c':color})
+                if len(faces)>=limit:break
+        finally:ev.to_mesh_clear()
+        if len(faces)>=limit:break
+    if not faces:raise RuntimeError('No mesh triangles in scene')
+    lo=[min(p[k] for f in faces for p in f['p']) for k in range(3)];hi=[max(p[k] for f in faces for p in f['p']) for k in range(3)]
+    center=[(a+b)/2 for a,b in zip(lo,hi)];scale=max(max(b-a for a,b in zip(lo,hi))/2,0.00001)
+    for f in faces:f['p']=[[(p[k]-center[k])/scale for k in range(3)] for p in f['p']]
+    out.write_text(json.dumps(faces,allow_nan=False),encoding='utf-8')
+elif mode=='glb' and out.suffix.lower()=='.glb':
+    r=bpy.ops.export_scene.gltf(filepath=str(out),export_format='GLB',export_animations=True)
+    if 'FINISHED' not in r:raise RuntimeError('glTF export failed')
+elif mode=='fbx' and out.suffix.lower()=='.fbx':
+    r=bpy.ops.export_scene.fbx(filepath=str(out),bake_anim=True,add_leaf_bones=False)
+    if 'FINISHED' not in r:raise RuntimeError('FBX export failed')
+else:raise ValueError('Invalid operation or extension')
+if not out.is_file():raise RuntimeError('Expected output missing')

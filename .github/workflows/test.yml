@@ -1,0 +1,37 @@
+name: Rust backend tests
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libxi-dev libgl1-mesa-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tests/test_mcp.py
+      - run: python tests/workflow_sql.py
+      - run: python tests/test_extensions.py
+      - run: cargo test --locked --features desktop
+      - run: cargo build --locked --release --features desktop --bins
+      - if: runner.os == 'Windows'
+        run: python tests/smoke.py target/release/nexus-backend.exe
+      - if: runner.os != 'Windows'
+        run: python tests/smoke.py target/release/nexus-backend
+      - if: runner.os == 'Windows'
+        run: python tests/gateway_smoke.py target/release/nexus-backend.exe
+      - if: runner.os != 'Windows'
+        run: python tests/gateway_smoke.py target/release/nexus-backend
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ae-studio-windows-test-binaries
+          path: |
+            target/release/ae-studio.exe
+            target/release/nexus-backend.exe
+          if-no-files-found: error

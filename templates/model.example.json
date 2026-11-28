@@ -1,0 +1,1 @@
+{"objects":[{"kind":"cube","name":"Blade","location":[0,0,1.2],"scale":[0.15,0.045,1.0],"color":[0.15,0.16,0.20]},{"kind":"cube","name":"Guard","location":[0,0,0.15],"scale":[0.35,0.10,0.05],"color":[0.8,0.13,0.09]},{"kind":"cylinder","name":"Handle","location":[0,0,-0.2],"scale":[0.08,0.08,0.3],"color":[0.12,0.12,0.12]}]}

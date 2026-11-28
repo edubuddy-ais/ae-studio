@@ -1,0 +1,303 @@
+use super::*;
+use std::io::Write;
+#[derive(Deserialize)]
+pub struct Proposal {
+    task_id: i64,
+    path: String,
+    base_hash: String,
+    content: String,
+}
+fn target(a: &App, name: &str) -> ResultApi<PathBuf> {
+    if name.len() > 240
+        || name.split('/').any(|s| {
+            s.is_empty()
+                || s == "."
+                || s == ".."
+                || s.starts_with('.')
+                || s.ends_with('.')
+                || s.ends_with(' ')
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b))
+        })
+    {
+        return Err(bad("Unsafe relative path"));
+    }
+    let mut p = a.project.canonicalize().map_err(internal)?;
+    for part in name.split('/') {
+        p.push(part);
+        if p.exists()
+            && fs::symlink_metadata(&p)
+                .map_err(internal)?
+                .file_type()
+                .is_symlink()
+        {
+            return Err(bad("Symlinks forbidden"));
+        }
+    }
+    if !["lua", "luau", "json", "md", "txt"]
+        .contains(&p.extension().and_then(|x| x.to_str()).unwrap_or(""))
+    {
+        return Err(bad("Only project text files are supported"));
+    }
+    if !within(p.parent().ok_or_else(|| bad("No parent"))?, &a.project) {
+        return Err(bad("Parent must exist inside project"));
+    }
+    if p.exists() && !within(&p, &a.project) {
+        return Err(bad("Path escapes project"));
+    }
+    Ok(p)
+}
+fn current(p: &FsPath) -> ResultApi<Option<String>> {
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.is_file() && m.len() <= 256 * 1024 => {
+            Ok(Some(fs::read_to_string(p).map_err(internal)?))
+        }
+        Ok(_) => Err(bad("Not a small regular text file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(internal(e)),
+    }
+}
+fn digest(v: &Option<String>) -> String {
+    v.as_ref()
+        .map(|s| hash(s))
+        .unwrap_or_else(|| "missing".into())
+}
+pub(crate) fn write_atomic(p: &FsPath, content: &str) -> ResultApi<()> {
+    let mut r = [0u8; 12];
+    OsRng.fill_bytes(&mut r);
+    let tmp = p.with_file_name(format!(".ae-{}.tmp", hex::encode(r)));
+    let res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, p)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    res.map_err(internal)
+}
+pub async fn propose(
+    State(a): State<App>,
+    h: HeaderMap,
+    Json(p): Json<Proposal>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    if p.content.len() > 48000 {
+        return Err(bad("Content too large"));
+    }
+    let dest = target(&a, &p.path)?;
+    if digest(&current(&dest)?) != p.base_hash {
+        return Err(ApiError(StatusCode::CONFLICT, "Base file changed".into()));
+    }
+    let db = a.db.lock().map_err(internal)?;
+    let agent: String = db
+        .query_row(
+            "SELECT agent FROM tasks WHERE id=?1 AND status='completed'",
+            [p.task_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or_else(|| bad("Requires a completed lead task"))?;
+    if tester(&agent) {
+        return Err(bad("Testers cannot propose file writes"));
+    }
+    db.execute(
+        "INSERT INTO proposals(task_id,path,base_hash,content) VALUES(?1,?2,?3,?4)",
+        params![p.task_id, p.path, p.base_hash, p.content],
+    )
+    .map_err(internal)?;
+    Ok(Json(
+        json!({"id":db.last_insert_rowid(),"state":"pending","changes_applied":false}),
+    ))
+}
+pub async fn list(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let db = a.db.lock().map_err(internal)?;
+    let mut q=db.prepare("SELECT id,task_id,path,base_hash,content,state FROM proposals ORDER BY id DESC LIMIT 30").map_err(internal)?;
+    let rows=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"task":r.get::<_,i64>(1)?,"path":r.get::<_,String>(2)?,"base_hash":r.get::<_,String>(3)?,"content":r.get::<_,String>(4)?,"state":r.get::<_,String>(5)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+    Ok(Json(json!(rows)))
+}
+fn require_idle(db: &Connection) -> ResultApi<()> {
+    let n:i64=db.query_row("SELECT count(*) FROM tasks WHERE status IN ('running','cancelling','external_running','external_cancelling')",[],|r|r.get(0)).map_err(internal)?;
+    if n > 0 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Wait for active task to finish".into(),
+        ));
+    }
+    Ok(())
+}
+pub async fn apply(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let db = a.db.lock().map_err(internal)?;
+    require_idle(&db)?;
+    let (name, base, text): (String, String, String) = db
+        .query_row(
+            "SELECT path,base_hash,content FROM proposals WHERE id=?1 AND state='pending'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or_else(|| bad("Proposal not pending"))?;
+    let path = target(&a, &name)?;
+    let old = current(&path)?;
+    if digest(&old) != base {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "File changed since proposal".into(),
+        ));
+    }
+    let new_hash = hash(&text);
+    db.execute(
+        "UPDATE proposals SET state='applying',old_content=?1,applied_hash=?2 WHERE id=?3",
+        params![old, new_hash, id],
+    )
+    .map_err(internal)?;
+    write_atomic(&path, &text)?;
+    db.execute("UPDATE proposals SET state='applied' WHERE id=?1", [id])
+        .map_err(internal)?;
+    Ok(Json(json!({"id":id,"state":"applied","hash":new_hash})))
+}
+pub async fn rollback(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let db = a.db.lock().map_err(internal)?;
+    require_idle(&db)?;
+    let (name,old,expected,base):(String,Option<String>,String,String)=db.query_row("SELECT path,old_content,applied_hash,base_hash FROM proposals WHERE id=?1 AND state IN ('applied','applying')",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(internal)?.ok_or_else(||bad("No recoverable proposal"))?;
+    let p = target(&a, &name)?;
+    let actual = digest(&current(&p)?);
+    if actual == expected {
+        if let Some(s) = old {
+            write_atomic(&p, &s)?;
+        } else {
+            fs::remove_file(&p).map_err(internal)?;
+        }
+    } else if actual != base {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Later changes exist; rollback would overwrite them".into(),
+        ));
+    }
+    db.execute("UPDATE proposals SET state='rolled_back' WHERE id=?1", [id])
+        .map_err(internal)?;
+    Ok(Json(json!({"id":id,"state":"rolled_back"})))
+}
+#[derive(Deserialize)]
+pub struct Sound {
+    kind: String,
+    duration: f32,
+    #[serde(default = "default_seed")]
+    seed: u32,
+}
+fn default_seed() -> u32 {
+    42
+}
+fn wav(kind: &str, duration: f32, mut seed: u32) -> Vec<u8> {
+    let rate = 22050u32;
+    let n = (rate as f32 * duration) as u32;
+    let mut b = Vec::with_capacity(44 + n as usize * 2);
+    b.extend(b"RIFF");
+    b.extend((36 + n * 2).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(rate.to_le_bytes());
+    b.extend((rate * 2).to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend((n * 2).to_le_bytes());
+    let mut low = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / rate as f32;
+        let x = t / duration;
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let noise = (seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        low = low * 0.94 + noise * 0.06;
+        let sine = |f: f32| (std::f32::consts::TAU * f * t).sin();
+        let v = match kind {
+            "impact" => 0.5 * low + 0.4 * sine(82.0) * (1.0 - x).powi(5),
+            "slash" => 0.6 * (noise - low) * (1.0 - x) * ((std::f32::consts::PI * x).sin()),
+            "laser" => 0.6 * sine(1100.0 - 420.0 * x),
+            "ui" => 0.3 * sine(660.0) + 0.2 * sine(990.0),
+            _ => 0.65 * low + 0.15 * sine(47.0),
+        };
+        let env = (t / 0.008).min(1.0) * (1.0 - x).powi(2);
+        let sample = (v * env * 24000.0).clamp(-32767.0, 32767.0) as i16;
+        b.extend(sample.to_le_bytes());
+    }
+    b
+}
+pub async fn sfx(
+    State(a): State<App>,
+    h: HeaderMap,
+    Json(s): Json<Sound>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    if !["impact", "slash", "laser", "ui", "rumble"].contains(&s.kind.as_str())
+        || !s.duration.is_finite()
+        || s.duration < 0.05
+        || s.duration > 5.0
+    {
+        return Err(bad("Invalid sound type or duration (0.05-5 seconds)"));
+    }
+    let dir = root().join("generated-sfx");
+    fs::create_dir_all(&dir).map_err(internal)?;
+    let mut r = [0u8; 8];
+    OsRng.fill_bytes(&mut r);
+    let p = dir.join(format!("{}-{}.wav", s.kind, hex::encode(r)));
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&p)
+        .map_err(internal)?;
+    f.write_all(&wav(&s.kind, s.duration, s.seed))
+        .map_err(internal)?;
+    Ok(Json(
+        json!({"path":p,"format":"WAV PCM mono 22050 Hz","ai_tokens":0}),
+    ))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wav_header() {
+        let w = wav("slash", 1.0, 42);
+        assert_eq!(&w[..4], b"RIFF");
+        assert_eq!(w.len(), 44144);
+        assert_eq!(w, wav("slash", 1.0, 42));
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileQuery {
+    path: String,
+}
+pub async fn read_file(
+    State(a): State<App>,
+    h: HeaderMap,
+    Json(q): Json<FileQuery>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let p = target(&a, &q.path)?;
+    let t = current(&p)?;
+    Ok(Json(
+        json!({"path":q.path,"base_hash":digest(&t),"content":t}),
+    ))
+}

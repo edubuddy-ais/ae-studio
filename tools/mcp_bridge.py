@@ -1,0 +1,90 @@
+"""Owner-operated stdio MCP bridge. No shell or remote credentials from agents."""
+import argparse, json, os, pathlib, queue, subprocess, threading, time
+
+SECRET_NAMES = {'GROQ_API_KEY','GEMINI_API_KEY','FREELLMAPI_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY','OPENROUTER_API_KEY','AE_LOCAL_API_KEY','ROBLOX_API_KEY'}
+PLAY_TOOLS = {'list_roblox_studios','get_studio_state','start_stop_play','get_console_output','screen_capture','character_navigation','user_keyboard_input','user_mouse_input','inspect_instance','search_game_tree','script_read'}
+class Client:
+    def __init__(self, spec):
+        command=spec['command']; args=spec.get('args',[])
+        if not isinstance(command,str) or not all(isinstance(a,str) for a in args): raise ValueError('Invalid owner configuration')
+        self.p=subprocess.Popen([os.path.expandvars(command), *[os.path.expandvars(a) for a in args]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={k:v for k,v in os.environ.items() if k.upper() not in SECRET_NAMES},text=True,encoding='utf-8',bufsize=1)
+        self.q=queue.Queue(maxsize=16); self.id=0
+        def pump():
+            try:
+                while True:
+                    line=self.p.stdout.readline(16*1024*1024+1)
+                    if not line:break
+                    if len(line)>16*1024*1024 or not line.endswith('\n'):raise ValueError('Oversized MCP message')
+                    self.q.put(json.loads(line))
+            except Exception as e:self.q.put(e)
+            finally:self.q.put(EOFError('MCP server closed'))
+        threading.Thread(target=pump,daemon=True).start()
+    def send(self,method,params=None,id=None):
+        obj={'jsonrpc':'2.0','method':method}
+        if params is not None:obj['params']=params
+        if id is not None:obj['id']=id
+        self.p.stdin.write(json.dumps(obj)+'\n');self.p.stdin.flush()
+    def request(self,method,params=None,timeout=90):
+        self.id+=1; id=self.id; self.send(method,params,id); end=time.monotonic()+timeout
+        while True:
+            remain=end-time.monotonic()
+            if remain<=0:raise TimeoutError(method)
+            try:m=self.q.get(timeout=remain)
+            except queue.Empty:raise TimeoutError(method)
+            if isinstance(m,Exception):raise m
+            if m.get('id')==id and 'method' not in m:
+                if 'error' in m:raise RuntimeError(f'MCP {method} failed: {m["error"].get("code")}')
+                result=m['result']
+                if isinstance(result,dict) and result.get('isError'):raise RuntimeError(f'Tool reported failure: {method}')
+                return result
+            if 'method' in m and 'id' in m:
+                reply={'jsonrpc':'2.0','id':m['id'],'error':{'code':-32601,'message':'Client capability not supported'}}
+                self.p.stdin.write(json.dumps(reply)+'\n'); self.p.stdin.flush()
+    def __enter__(self):
+        try:
+            r=self.request('initialize',{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'Ae Studio','version':'0.4.0'}})
+            if r.get('protocolVersion') not in ('2024-11-05','2025-03-26','2025-06-18','2025-11-25'):raise RuntimeError('Unsupported negotiated protocol')
+            self.send('notifications/initialized');return self
+        except BaseException:
+            self.close();raise
+    def close(self):
+        self.p.stdin.close()
+        try:self.p.wait(timeout=3)
+        except subprocess.TimeoutExpired:self.p.kill();self.p.wait()
+        self.p.stdout.close()
+    def __exit__(self,*exc):self.close()
+    def tools(self):
+        out=[];cursor=None
+        for _ in range(20):
+            r=self.request('tools/list',{'cursor':cursor} if cursor else {})
+            out.extend(r.get('tools',[]));cursor=r.get('nextCursor')
+            if not cursor:return out
+        raise RuntimeError('Too many tool pages')
+    def call(self,name,args):return self.request('tools/call',{'name':name,'arguments':args})
+
+def run_scenario(c,steps,allowed):
+    if not 1<=len(steps)<=30:raise ValueError('1–30 steps required')
+    names={x['name'] for x in c.tools()}; results=[]
+    for step in steps:
+        n=step['tool']; args=step.get('arguments',{})
+        if n not in allowed or n not in names:raise ValueError(f'Tool not allowed or available: {n}')
+        result=c.call(n,args);results.append({'tool':n,'result':result})
+    return results
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('config');p.add_argument('server');p.add_argument('action',choices=['list','scenario','call']);p.add_argument('--input');p.add_argument('--output');p.add_argument('--approve',action='store_true');a=p.parse_args()
+    spec=json.loads(pathlib.Path(a.config).read_text(encoding='utf-8'))['mcpServers'][a.server]
+    if a.action!='list' and not a.approve:p.error('Owner must pass --approve for actual tool execution')
+    with Client(spec) as c:
+        if a.action=='list':result=c.tools()
+        else:
+            payload=json.loads(pathlib.Path(a.input).read_text(encoding='utf-8'));allowed=set(spec.get('allowedTools',[]))
+            if a.action=='scenario':result=run_scenario(c,payload,allowed & PLAY_TOOLS)
+            else:
+                if payload['tool'] not in allowed or payload['tool'] not in {x['name'] for x in c.tools()}:raise ValueError('Tool not allowlisted')
+                result=c.call(payload['tool'],payload.get('arguments',{}))
+    data=json.dumps(result,ensure_ascii=False,indent=2)
+    if a.output:
+        with open(a.output,'x',encoding='utf-8') as f:f.write(data)
+    else:print(data)
+if __name__=='__main__':main()

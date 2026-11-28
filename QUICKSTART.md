@@ -1,0 +1,52 @@
+# Ae Studio v0.5 quick start (Windows)
+
+This archive contains source, not a precompiled Windows installer. It includes the earlier backend and knowledge pack, new native desktop code, and optional Python helpers. First run in mock mode, which sends no AI requests or game edits. The UI is deliberately simpler than the concept art. The Rust build has not been validated in the packaging environment.
+
+## 1. Build and test
+
+Install stable Rust (rustup.rs), Microsoft Visual Studio C++ Build Tools (Desktop development with C++), and Python 3.10+. Extract to a private folder. Open PowerShell there:
+
+```powershell
+.\Install-AeStudio.ps1
+.\Launch-AeStudio.ps1 -Mock
+```
+
+If PowerShell blocks a locally downloaded script, inspect its source first, then use the normal per-file Unblock-File mechanism if you trust it. Do not disable system-wide execution policy. The build script stops on any failing test. If it fails, save the error and fix it before using live projects. The launcher opens one local Rust backend and one native UI; no separate browser tabs or cloud hosting are needed. Mock data is isolated by default. On launch, review the local API status. In Workflow, use Resume queue if it is paused from an earlier run.
+
+## 2. Connect real accounts
+
+Close mock mode first. Use a **separate disposable local project and project-scoped Obsidian vault**. Edit a private copy of `config/live.example.ps1` and dot-source it in PowerShell 7; no secrets go in the vault or repository. If you use an existing vault, copy in only the starter notes you want to share. Claude and Codex require supported official CLI installations/sign-in, and are deliberately limited to advisory/read-only tasks. Gemini requires a provider key and actual model name.
+
+For the six reviewers, choose FreeLLMAPI or Groq. Install and configure your FreeLLMAPI gateway separately, select free-only routes and an available vision model/profile, and confirm no paid billing. Or revoke the Groq key previously pasted into chat, run `set-groq-key.ps1` with a replacement, set `AE_GROQ_VISION_MODEL` to a model you verified supports images, then launch:
+
+```powershell
+.\Launch-AeStudio.ps1 -Live -Groq
+```
+
+For FreeLLMAPI, launch `-Live` without `-Groq`. A free-tier claim is not a billing guarantee; this software never selects a separate paid fallback but cannot inspect your upstream billing account. Request budget defaults to 20 attempts/day across local tasks and external tester calls. Model calls can still use provider quotas. Provider configuration on Settings is not a live connection test.
+
+## 3. Core workflow
+
+Overview/Agents queues a task for a chosen agent and optional shared skill IDs. Workflow can ask a lead for a JSON plan; inspect the response, edit it if needed and queue reviewed JSON. Dependencies use zero-based earlier-step indexes. One active worker prevents overlapping backend jobs. Each task retrieves project memory and saves a handoff. Read-only suggestions are not applied automatically. For code edits, read the file in Studio to get a hash, stage the exact replacement against a completed lead task, then explicitly approve in Workflow. Rollback refuses later changes. Avoid editing that same file from other apps during an apply. Do not put account secrets in prompts or project files shared with providers.
+
+## 4. Roblox / ForgeGUI / playtests
+
+Enable Roblox Studio MCP in Studio. Use a disposable place, copy `config/mcp.example.json` to `config/mcp.json`, and update the command and permissions for your installed server. Discover actual tool schemas from Studio page before preparing any call file. Only configure trusted MCP servers. ForgeGUI may be configured as a compatible stdio server; its actual connector has not been validated. UI's MCP action executes only an owner-supplied allowlisted JSON call; an agent cannot pick arbitrary commands or arguments.
+
+Copy `config/playtest.example.json` separately for PC and mobile. Supply real `select`, `start`, `stop`, `capture`, `console` and input action arguments from discovered schemas. Do not use placeholder arguments. Confirm test copy, screenshot sharing, and correct device mode. Set mobile Device Simulator manually before the mobile run. Pause the lead queue, wait until there is no active task and refresh. Playtesting page runs three selected age profiles sequentially with a separate session each. Every model decision is limited to named input actions, and screenshots/logs are saved under the project's data directory. If screenshot or vision is unavailable, testing fails instead of inventing observations. Reports are recorded in Obsidian, and suggestions require owner approval. Approval alone does not change the game; explicitly queue a follow-up developer task. Use emergency stop and stop Studio manually if cleanup fails. Do not treat simulated personas as evidence of actual children's preferences or physical touchscreen behavior.
+
+## 5. Blender and effects
+
+Studio > Blender: enter a trusted existing `.blend` path and click `preview` then `Load generated snapshot`. Use orbit to inspect up to 3,000 material-color triangles. Snapshot is sampled, not continuously updated or textured. `inspect`, `fbx`, `glb` write unique files to data/exports. `generate` takes a declarative JSON spec, e.g. `templates/model.example.json`, and creates a real .blend scene with primitives/materials/object keyframes. This is not full rigging or a substitute for Blender's editor. Ae launches your installed Blender headlessly; set `AE_BLENDER_EXE` if auto-detection fails. Pause queue before external jobs. SFX generates WAV locally. VFX generates RGBA textures locally; adapt the provided Luau aura template and inspect it inside Roblox Studio.
+
+## 6. Uploads
+
+Use a scoped Roblox Open Cloud Assets API key (`ROBLOX_API_KEY`). Copy `config/upload.example.json`, set actual file, type, owner, exact SHA-256 (PowerShell `Get-FileHash -Algorithm SHA256`) and confirmations. Upload from Studio page only after checking the asset and creator. Uploads are permanent and can be moderated. Model upload does not itself bind animation IDs; upload Studio-authored animation `.rbxm`/`.rbxmx` separately and wire in Studio. The tool returns operation status and local receipt, not a guarantee of usable or approved assets. Do not automatically retry uncertain uploads.
+
+## 7. Laptop settings
+
+Single worker, one external tool job from UI, capped screenshot steps, on-demand Blender, no local LLM or Chromium. Mascots animate only when the Agents page is visible and a lead is running. Backend pauses new work when available RAM is below 512 MiB. This is a gate, not full memory/GPU control; close heavy software if memory gets tight. No performance claims until measured on your RTX 3050 / 8 GB laptop.
+
+See `IMPLEMENTATION_STATUS.md` for exact limitations, and `README.md` for inherited v0.4 API details. `AGENTS.md` provides the next implementation/verification requirements.
+
+Official reference links: https://create.roblox.com/docs/studio/mcp ; https://create.roblox.com/docs/studio/testing-modes ; https://create.roblox.com/docs/cloud/guides/usage-assets ; https://console.groq.com/docs/vision ; https://docs.rs/eframe/0.31.1/eframe/ ; https://docs.blender.org/manual/en/latest/advanced/command_line/arguments.html

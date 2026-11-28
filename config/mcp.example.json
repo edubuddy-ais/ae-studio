@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "Roblox_Studio": {
+      "command": "cmd.exe",
+      "args": [
+        "/c",
+        "%LOCALAPPDATA%\\Roblox\\mcp.bat"
+      ],
+      "allowedTools": [
+        "list_roblox_studios",
+        "get_studio_state",
+        "start_stop_play",
+        "get_console_output",
+        "screen_capture",
+        "character_navigation",
+        "user_keyboard_input",
+        "user_mouse_input",
+        "inspect_instance",
+        "search_game_tree",
+        "script_read",
+        "set_active_studio"
+      ]
+    }
+  }
+}

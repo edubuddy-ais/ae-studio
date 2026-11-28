@@ -1,0 +1,3 @@
+# Modeling and export
+
+Use a reference sheet (front/side/three-quarter) and agreed scale. Block out silhouette before detail. Check transforms, normals, UVs, weights, pivots, texture paths and rig compatibility. Use R6 Motor6D hierarchy for R6 gameplay rigs; do not assume an imported skinned mesh replaces an R6 character. Use supported skeleton workflows for custom creatures. Keep an editable .blend and export an agreed Roblox-compatible file; GLB may serve as local preview. Check actual import in Studio, materials, rig poses and collisions. Request approval for publishing under the correct creator/group and record returned asset IDs. See [[Sources/art]] and [[Sources/audio]].

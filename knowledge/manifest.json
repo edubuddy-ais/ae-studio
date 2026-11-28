@@ -1,0 +1,90 @@
+{
+  "name": "NEXUS Roblox Mastery",
+  "version": "1.0.0",
+  "format": "proposed-nexus-knowledge-pack",
+  "date": "2026-11-27",
+  "vault": "vault/NEXUS Brain",
+  "skills": [
+    {
+      "id": "roblox-visual-design",
+      "path": "skills/roblox-visual-design",
+      "recommended_agents": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    },
+    {
+      "id": "roblox-modeling",
+      "path": "skills/roblox-modeling",
+      "recommended_agents": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    },
+    {
+      "id": "roblox-animation",
+      "path": "skills/roblox-animation",
+      "recommended_agents": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    },
+    {
+      "id": "roblox-vfx",
+      "path": "skills/roblox-vfx",
+      "recommended_agents": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    },
+    {
+      "id": "roblox-sfx",
+      "path": "skills/roblox-sfx",
+      "recommended_agents": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    },
+    {
+      "id": "roblox-ui",
+      "path": "skills/roblox-ui",
+      "recommended_agents": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    },
+    {
+      "id": "roblox-playtesting",
+      "path": "skills/roblox-playtesting",
+      "recommended_agents": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    },
+    {
+      "id": "roblox-engineering",
+      "path": "skills/roblox-engineering",
+      "recommended_agents": [
+        "claude",
+        "codex",
+        "gemini"
+      ]
+    }
+  ],
+  "source_count": 44,
+  "external_assets_bundled": false,
+  "runtime_installation_tested": false,
+  "default_policy": {
+    "max_simultaneous_playtests": 1,
+    "reviewer_changes_require_owner_approval": true,
+    "paid_reviewer_fallback": false,
+    "local_llms_default": false
+  }
+}

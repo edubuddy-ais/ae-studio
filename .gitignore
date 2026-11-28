@@ -1,0 +1,12 @@
+/target/
+/data/
+.env
+*.key
+/config/mcp.json
+/config/live.ps1
+/config/playtest.pc.json
+/config/playtest.mobile.json
+/config/upload.json
+*.dpapi
+__pycache__/
+/data-mock/
