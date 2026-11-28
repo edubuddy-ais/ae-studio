@@ -738,7 +738,7 @@ impl Studio {
             ui.label(skin::subtle("Local request caps, not provider quota or token estimates. Zero disables new requests."));
             egui::Grid::new("ai-budget-grid").striped(true).show(ui,|ui|{
                 ui.label("Provider");ui.label("Daily cap");ui.label("Monthly cap");ui.label("Today / month");ui.end_row();
-                for (id,name) in [("claude","Claude"),("codex","Codex"),("gemini","Gemini"),("groq","Groq"),("openrouter","OpenRouter"),("freellmapi","FreeLLMAPI"),("tavily","Tavily"),("roblox","Roblox")] {
+                for (id,name) in [("claude","Claude"),("codex","Codex"),("gemini","Gemini"),("groq","Groq"),("openrouter","OpenRouter"),("freellmapi","FreeLLMAPI"),("tavily","Tavily"),("roblox","Roblox"),("cloudflare","Cloudflare"),("cohere","Cohere (evaluation)")] {
                     let mut daily=draft["caps"][id]["daily"].as_i64().unwrap_or(0);
                     let mut monthly=draft["caps"][id]["monthly"].as_i64().unwrap_or(0);
                     ui.label(name);ui.add(egui::DragValue::new(&mut daily).range(0..=2000));ui.add(egui::DragValue::new(&mut monthly).range(0..=60000));

@@ -565,7 +565,11 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
     }
     if light_worker(&t.agent) {
         if t.prompt.len() > 8000 { return Err("Light worker task exceeds 8000 bytes; delegate to a lead".into()); }
-        return free_text(a, &prompt, 768).await;
+        return match env::var("AE_LIGHT_WORKER_ROUTE").unwrap_or_else(|_| "freellmapi".into()).as_str(){
+            "ae"=>ai_gateway::economy(a,&prompt).await,
+            "freellmapi"=>free_text(a,&prompt,768).await,
+            _=>Err("Unknown light worker route; choose ae or freellmapi".into()),
+        };
     }
     if tester(&t.agent) {
         return match env::var("NEXUS_REVIEWER_ROUTE")
@@ -648,7 +652,9 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("AE_LOCAL_API_KEY")
         .env_remove("ROBLOX_API_KEY")
-        .env_remove("TAVILY_API_KEY");
+        .env_remove("TAVILY_API_KEY")
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("COHERE_API_KEY");
     let output = tokio::time::timeout(Duration::from_secs(180), c.output())
         .await
         .map_err(|_| "CLI timed out")?
