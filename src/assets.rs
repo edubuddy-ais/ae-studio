@@ -207,7 +207,7 @@ pub struct Sound {
 fn default_seed() -> u32 {
     42
 }
-fn wav(kind: &str, duration: f32, mut seed: u32) -> Vec<u8> {
+pub(crate) fn wav(kind: &str, duration: f32, mut seed: u32) -> Vec<u8> {
     let rate = 22050u32;
     let n = (rate as f32 * duration) as u32;
     let mut b = Vec::with_capacity(44 + n as usize * 2);

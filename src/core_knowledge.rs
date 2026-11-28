@@ -83,10 +83,11 @@ fn select(query: &str, agent: &str) -> Vec<&'static Skill> {
             } else if words.contains(tag.as_str()) { 2 } else { 0 }
         }).sum();
         // Always include a VFX performance baseline for the specialist, even for short creative prompts.
-        let baseline = agent == "vfx-designer" && s.id == "vfx-budget";
-        if score == 0 && !baseline && !(agent == "vfx-designer" && s.category == "vfx") { return None; }
+        let baseline = (agent == "vfx-designer" && s.id == "vfx-budget") || (agent == "sfx-designer" && s.id == "sfx-mixing");
+        if score == 0 && !baseline && !(agent == "vfx-designer" && s.category == "vfx") && !(agent == "sfx-designer" && s.category == "sfx") { return None; }
         let affinity = match agent {
             "vfx-designer" if s.category == "vfx" => 3,
+            "sfx-designer" if s.category == "sfx" => 3,
             "claude" if matches!(s.category, "modeling" | "animation" | "vfx" | "sfx") => 1,
             "codex" if matches!(s.category, "luau" | "security" | "optimization" | "gameplay") => 1,
             "gemini" if matches!(s.category, "ui" | "engine" | "gameplay") => 1,

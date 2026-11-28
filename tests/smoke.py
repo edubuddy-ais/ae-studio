@@ -30,7 +30,8 @@ with tempfile.TemporaryDirectory() as td:
         assert req('/v1/agents',token='invalid')[0]==401
         assert req('/v1/providers/check',{'provider':'groq'},token=None)[0]==401
         assert req('/v1/providers/check',{'provider':'groq'})[0]==400
-        assert len(req('/v1/agents')[1])==11
+        assert len(req('/v1/agents')[1])==12
+        assert any(a['id']=='sfx-designer' and a['role']=='specialist' for a in req('/v1/agents')[1])
         assert any(a['id']=='vfx-designer' and a['role']=='specialist' for a in req('/v1/agents')[1])
         assert any(a['id']=='freellmapi-light' and a['role']=='worker' for a in req('/v1/agents')[1])
         assert len(req('/v1/skills')[1])==8
@@ -52,6 +53,14 @@ with tempfile.TemporaryDirectory() as td:
         code,d=req(p+'/decision',{'decision':'approved'});assert code==200 and d['changes_applied'] is False
         assert req(p+'/decision',{'decision':'rejected'})[0]==409
         assert req('/v1/emergency-stop',{})[1]['paused'] is True
+        assert req('/v1/audiovisual/plan',{'brief':'Roblox fire slash'},token=None)[0]==401
+        code,av=req('/v1/audiovisual/plan',{'brief':'Roblox fire slash'})
+        assert code==202 and len(av['tasks'])==4
+        avs=req(f"/v1/audiovisual/{av['workflow']}")[1]
+        assert [x['agent'] for x in avs['turns']]==['vfx-designer','sfx-designer','vfx-designer','sfx-designer']
+        assert all(x['status']=='queued' for x in avs['turns'])
+        assert req(f"/v1/audiovisual/{av['workflow']}/render",{'approved':True,'plan_hash':'invalid'})[0]==400
+        for aid in av['tasks']: assert req(f'/v1/tasks/{aid}/cancel',{})[0]==200
         code, flow = req('/v1/workflows', {'title':'Mock file workflow','steps':[
             {'agent':'codex','prompt':'Prepare a script','resources':['test.luau']},
             {'agent':'claude','prompt':'Review the script','depends_on':[0],'resources':['test.luau']},
