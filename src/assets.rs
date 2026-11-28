@@ -110,7 +110,10 @@ pub async fn propose(
         .optional()
         .map_err(internal)?
         .ok_or_else(|| bad("Requires a completed lead task"))?;
-    if !AGENTS.iter().any(|(id, role, _)| *id == agent.as_str() && *role == "lead") {
+    if !AGENTS
+        .iter()
+        .any(|(id, role, _)| *id == agent.as_str() && *role == "lead")
+    {
         return Err(bad("Testers cannot propose file writes"));
     }
     studio_company::allow_proposal(&db, p.task_id)?;
@@ -153,17 +156,89 @@ pub async fn apply(
     Path(id): Path<i64>,
 ) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
-    let db = a.db.lock().map_err(internal)?;
-    require_idle(&db)?;
-    let (name, base, text): (String, String, String) = db
-        .query_row(
-            "SELECT path,base_hash,content FROM proposals WHERE id=?1 AND state='pending'",
+    let (name, base, text, task, company) = {
+        let db = a.db.lock().map_err(internal)?;
+        require_idle(&db)?;
+        db.query_row(
+            "SELECT path,base_hash,content,task_id,EXISTS(
+                SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id)
+                WHERE mt.task_id=proposals.task_id
+             ) FROM proposals WHERE id=?1 AND state='pending'",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, bool>(4)?,
+                ))
+            },
         )
         .optional()
         .map_err(internal)?
-        .ok_or_else(|| bad("Proposal not pending"))?;
+        .ok_or_else(|| bad("Proposal not pending"))?
+    };
+    let check = if company && !a.mock && (name.ends_with(".lua") || name.ends_with(".luau")) {
+        static COMPILER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let _permit = COMPILER
+            .try_acquire()
+            .map_err(|_| bad("A company syntax check is already running"))?;
+        Some(
+            tokio::time::timeout(
+                Duration::from_secs(9),
+                checkpoints::compile_luau(&root(), &text),
+            )
+            .await
+            .unwrap_or(("error", "Luau compilation timed out".into())),
+        )
+    } else {
+        None
+    };
+    let db = a.db.lock().map_err(internal)?;
+    require_idle(&db)?;
+    let pending: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM proposals WHERE id=?1 AND state='pending')",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(internal)?;
+    if !pending {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Proposal is no longer pending".into(),
+        ));
+    }
+    if company {
+        let current: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM studio_mission_tasks t JOIN company_revisions r USING(workflow_id)
+              JOIN company_threads c ON c.id=r.thread_id AND c.active_revision=r.revision
+              JOIN studio_missions m ON m.workflow_id=r.workflow_id
+              WHERE t.task_id=?1 AND m.state='accepted')",
+            [task], |row| row.get(0)).map_err(internal)?;
+        if !current {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Review the current mission revision".into(),
+            ));
+        }
+    }
+    if let Some((status, detail)) = check {
+        let detail = workflow::redact(&detail);
+        db.execute(
+            "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'luau_check',?2)",
+            params![
+                task,
+                json!({"proposal":id,"content_hash":hash(&text),"status":status,"detail":detail})
+                    .to_string()
+            ],
+        )
+        .map_err(internal)?;
+        if matches!(status, "failed" | "error") {
+            return Err(bad(format!("Luau syntax check {status}: {detail}")));
+        }
+    }
     let path = target(&a, &name)?;
     let old = current(&path)?;
     if digest(&old) != base {

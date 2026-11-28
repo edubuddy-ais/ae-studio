@@ -10,6 +10,12 @@ The initial scan records known local project files without executing them. The a
 
 Team and Quality missions allow at most two one-step specialist requests. Assistance may add an unused role within the existing task cap. The requesting agent and dependency come from the queue. Requests grant no tool permissions or public search access.
 
+For model image analysis, select **Send attached images to the configured vision reviewer** and include the project PNG or JPEG paths. The selected vision route receives the approved bytes for one planning assignment. An unsupported model or a changed reference surfaces an error.
+
+The default Academy folder is `Ae Studio Academy` inside the active Obsidian vault. Put exact agent IDs in filenames such as `Handbooks/creative-director.md`. The same ID filenames are also supported under `Agent Handbooks` or directly under the Academy folder. Set `AE_ACADEMY_FOLDER` to a vault-relative folder if your import uses another name. Academy and vault activity show the recorded source and revision.
+
+The company chat labels an accepted proposal as an advisory delivery. With `AE_LUAU_COMPILE` configured, the existing File approvals action runs a syntax check before applying a company Luau proposal. The execution log displays the result. Gameplay testing remains a separate operation.
+
 ## Run a mission from the desktop
 
 Open **Workflow → Company**. Enter a milestone and brief with acceptance criteria, then preview assignments before creating the mission. The preview shows the owners, dependencies and task count without using model calls. Complex briefs add QA and release review when automatic delegation is selected. The optional independent concept tasks can be compared side by side in the Meeting Room.

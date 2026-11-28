@@ -35,6 +35,8 @@ pub struct Message {
     research_query: Option<String>,
     #[serde(default)]
     inspect_studio: bool,
+    #[serde(default)]
+    analyze_images: bool,
     thread: Option<i64>,
     expected_revision: Option<i64>,
 }
@@ -44,6 +46,7 @@ fn route(
     title: String,
     mode: Mode,
     research_query: Option<String>,
+    evidence: &Value,
 ) -> ResultApi<missions::Mission> {
     let text = brief.to_ascii_lowercase();
     let visual = ["visual", "lighting", "look of"]
@@ -84,6 +87,22 @@ fn route(
     }
     if visual {
         owners.extend(["creative-director", "technical-artist", "artist"]);
+        let files = &evidence["by_kind"];
+        let has = |kinds: &[&str]| {
+            kinds
+                .iter()
+                .any(|kind| files[*kind].as_u64().unwrap_or(0) > 0)
+        };
+        let place = has(&["rbxl", "rbxlx"]);
+        if place || has(&["blend", "fbx", "glb", "obj", "rbxm", "rbxmx"]) {
+            owners.push("claude");
+        }
+        if place || has(&["lua", "luau"]) {
+            owners.extend(["codex", "vfx-designer"]);
+        }
+        if place || has(&["wav", "ogg", "mp3"]) {
+            owners.push("sfx-designer");
+        }
     }
     if combat && !fix {
         owners.extend([
@@ -302,8 +321,6 @@ pub async fn send(
     } else {
         instruction.clone()
     };
-    let mut mission = route(brief, title.clone(), request.mode, request.research_query)?;
-    let (work, fingerprint) = missions::prepare(&a, &mut mission)?;
     let app = a.clone();
     let input = instruction.clone();
     let references = request.references;
@@ -314,6 +331,22 @@ pub async fn send(
         let (state, report) = inspect_studio(&a).await;
         evidence["studio_inspection"] = json!(state);
         evidence["studio_status"] = report;
+    }
+    let mut mission = route(
+        brief,
+        title.clone(),
+        request.mode,
+        request.research_query,
+        &evidence,
+    )?;
+    let (work, fingerprint) = missions::prepare(&a, &mut mission)?;
+    evidence["analyze_images"] = json!(request.analyze_images);
+    if request.analyze_images
+        && !evidence["references"]
+            .as_array()
+            .is_some_and(|refs| refs.iter().any(|r| r["image"] == true))
+    {
+        return Err(bad("Attach a PNG or JPEG to request model image analysis"));
     }
     let mut db = a.db.lock().map_err(internal)?;
     let tx = db.transaction().map_err(internal)?;
@@ -446,7 +479,7 @@ pub async fn status(
     };
     let global_paused = workflow::is_paused(&db).map_err(internal)?;
     let stage = match state.as_str() {
-        "accepted" => "completed",
+        "accepted" => "accepted_advisory",
         "cancelled" | "delivery_rejected" | "rejected" | "superseded" => "cancelled",
         _ if plan_ready => "awaiting_approval",
         _ if delivery_ready => "awaiting_final_acceptance",
@@ -536,6 +569,17 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
             "\nPrevious CEO decision note (reference): {}\n",
             chars(&note.map_err(|e| e.to_string())?, 300)
         ));
+    }
+    let mut evidence = db.prepare("SELECT e.detail FROM memory_events e
+        JOIN studio_mission_tasks mt ON mt.task_id=e.task_id JOIN company_revisions r USING(workflow_id)
+        WHERE r.thread_id=?1 AND r.workflow_id<=?2 AND e.kind='luau_check' ORDER BY e.id DESC LIMIT 4")
+        .map_err(|e|e.to_string())?;
+    for record in evidence
+        .query_map(params![thread, workflow], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+    {
+        out.push_str(&format!("\nHistorical Luau syntax result for an exact proposal. Gameplay and current file status are unverified: {}\n",
+            chars(&record.map_err(|e|e.to_string())?, 600)));
     }
     if phase == "delivery" {
         let mut q = db
@@ -748,5 +792,103 @@ async fn inspect_studio(a: &App) -> (&'static str, Value) {
             json!("Studio did not return an allowlisted status response"),
         ),
         Err(_) => ("blocked", json!("Studio status request timed out")),
+    }
+}
+
+/// Substitutes one explicitly selected visual planning turn with the configured vision route.
+pub(crate) async fn analyze_references(
+    a: &App,
+    task: i64,
+    prompt: &str,
+) -> Result<Option<String>, String> {
+    let stored: Option<String> = {
+        let db = a.db.lock().map_err(|_| "Database unavailable")?;
+        db.query_row(
+            "SELECT r.context FROM company_revisions r JOIN studio_mission_tasks mt USING(workflow_id)
+             WHERE mt.task_id=?1 AND json_extract(r.context,'$.analyze_images')=1 AND mt.task_id=(
+                SELECT s.task_id FROM studio_mission_tasks s JOIN tasks t ON t.id=s.task_id
+                WHERE s.workflow_id=r.workflow_id AND s.phase='planning' AND t.agent!='researcher'
+                ORDER BY CASE t.agent WHEN 'creative-director' THEN 0 WHEN 'artist' THEN 1 WHEN 'gemini' THEN 2 ELSE 3 END,s.task_id LIMIT 1
+             )", [task], |r| r.get(0),
+        ).optional().map_err(|e| e.to_string())?
+    };
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let (provider, url, config) = providers::vision_route(a)?;
+    let data: Value = serde_json::from_str(&stored).map_err(|_| "Invalid reference record")?;
+    let mut parts = vec![json!({"type":"text","text":prompt})];
+    let mut remaining = 8 * 1024 * 1024;
+    use base64::Engine;
+    use std::io::Read;
+    for item in data["references"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["image"] == true)
+    {
+        let name = item["path"].as_str().ok_or("Missing reference path")?;
+        let path = assets::project_path(a, name).map_err(|e| e.1)?;
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .map_err(|_| "Cannot open approved image")?
+            .take(remaining as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Cannot read approved image")?;
+        if bytes.len() > remaining || item["digest"] != hex::encode(Sha256::digest(&bytes)) {
+            return Err(
+                "Image changed or exceeds the mission image budget. Review and attach it again."
+                    .into(),
+            );
+        }
+        remaining -= bytes.len();
+        let format = image::guess_format(&bytes).map_err(|_| "Invalid approved image")?;
+        let mime = match format {
+            image::ImageFormat::Png => "image/png",
+            image::ImageFormat::Jpeg => "image/jpeg",
+            _ => return Err("Unsupported approved image format".into()),
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        parts.push(
+            json!({"type":"image_url","image_url":{"url":format!("data:{mime};base64,{encoded}")}}),
+        );
+    }
+    if parts.len() == 1 {
+        return Err("No approved image bytes found".into());
+    }
+    budget(a, provider)?;
+    let result = providers::request_vision(a, provider, &url, config,
+        "Analyze only the attached reference images and supplied context. Distinguish visible observations from proposals and unknown gameplay behavior.".into(),
+        json!(parts), true).await?;
+    Ok(Some(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visual_request_routes_from_project_evidence() {
+        let evidence = json!({"by_kind":{"lua":2,"fbx":1,"wav":3}});
+        let mission = route(
+            "Improve my game's visuals".into(),
+            "Visuals".into(),
+            Mode::Team,
+            None,
+            &evidence,
+        )
+        .unwrap();
+        for role in [
+            "creative-director",
+            "technical-artist",
+            "artist",
+            "vfx-designer",
+            "sfx-designer",
+            "claude",
+            "codex",
+        ] {
+            assert!(mission.departments.iter().any(|id| id == role), "{role}");
+        }
+        assert!(!mission.departments.iter().any(|id| id == "researcher"));
     }
 }

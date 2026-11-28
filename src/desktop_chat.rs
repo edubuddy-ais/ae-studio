@@ -9,6 +9,7 @@ pub(super) struct CompanyChat {
     mode: usize,
     references: String,
     inspect_studio: bool,
+    analyze_images: bool,
     research: String,
     feedback: String,
     image: Option<(String, egui::TextureHandle)>,
@@ -20,6 +21,7 @@ fn stage_label(value: &str) -> &str {
         "awaiting_approval" => "Plan needs CEO approval",
         "development" => "Department deliverables in progress",
         "awaiting_final_acceptance" => "Deliverables need CEO acceptance",
+        "accepted_advisory" => "Advisory delivery accepted",
         "paused" => "Paused",
         "blocked" => "Blocked",
         _ => status_label(value),
@@ -67,6 +69,7 @@ impl Studio {
         self.chat.thread = value["thread"].as_i64();
         self.chat.message.clear();
         self.chat.references.clear();
+        self.chat.analyze_images = false;
         self.chat.research.clear();
         self.chat.feedback.clear();
         self.chat.image = None;
@@ -131,6 +134,10 @@ impl Studio {
                     &mut self.chat.inspect_studio,
                     "Inspect read-only Studio status",
                 );
+                ui.checkbox(
+                    &mut self.chat.analyze_images,
+                    "Send attached images to the configured vision reviewer",
+                );
                 ui.label("Project PNG, JPEG or text paths · One per line");
                 ui.add(
                     egui::TextEdit::multiline(&mut self.chat.references)
@@ -165,7 +172,7 @@ impl Studio {
                         "instruction":self.chat.message,"mode":mode,
                         "thread":self.chat.thread,"expected_revision":current.then(|| detail["revision"].as_i64()).flatten(),
                         "references":paths,"research_query":(!query.is_empty()).then_some(query),
-                        "inspect_studio":self.chat.inspect_studio
+                        "inspect_studio":self.chat.inspect_studio,"analyze_images":self.chat.analyze_images
                     })));
                 }
             });
@@ -362,6 +369,7 @@ impl Studio {
                         Some("retrieve") => "Project knowledge retrieved",
                         Some("academy") => "Academy handbook retrieved",
                         Some("handoff") => "Obsidian handoff saved",
+                        Some("luau_check") => "Luau syntax check",
                         _ => continue,
                     };
                     ui.label(format!(
@@ -369,16 +377,25 @@ impl Studio {
                         event["task"],
                         txt(event, "created")
                     ));
+                    if event["kind"] == "luau_check" {
+                        if let Ok(receipt) = serde_json::from_str::<Value>(&txt(event, "detail")) {
+                            ui.label(format!(
+                                "{} · {}",
+                                txt(&receipt, "status"),
+                                txt(&receipt, "detail")
+                            ));
+                        }
+                    }
                 }
             });
         }
-        if stage == "completed" {
+        if stage == "accepted_advisory" {
             let completed = tasks
                 .iter()
                 .filter(|t| t["status"] == "completed" || t["status"] == "approved")
                 .count();
             ui.label(format!(
-                "{} recorded results · CEO accepted the delivery",
+                "{} recorded results · CEO accepted the advisory delivery",
                 completed
             ));
             ui.label(skin::subtle("Gameplay test evidence · Not collected"));

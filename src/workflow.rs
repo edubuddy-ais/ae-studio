@@ -249,7 +249,7 @@ pub fn note_dir(a: &App, category: &str) -> Result<PathBuf, String> {
 }
 pub fn retrieve(a: &App, id: i64, t: &NewTask) -> Result<String, String> {
     let profile = profiles::assignment(a, &t.agent)?;
-    let handbook = academy::lookup(&profile.lead)?;
+    let handbook = academy::retrieve(a, &profile.lead)?;
     let mut notes = vault::find(a, &t.prompt)?;
     if let Some(query) = departments::vault_query(&t.agent) {
         let mut added = 0;
@@ -275,7 +275,7 @@ pub fn retrieve(a: &App, id: i64, t: &NewTask) -> Result<String, String> {
         "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'academy',?2),(?1,'retrieve',?3)",
         params![
             id,
-            json!({"handbook": handbook.agent, "revision": handbook.revision}).to_string(),
+            json!({"handbook": handbook.agent, "revision": handbook.revision, "source": handbook.source}).to_string(),
             json!(notes.iter().map(|n| n.get("path")).collect::<Vec<_>>()).to_string()
         ],
     )

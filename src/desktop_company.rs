@@ -444,6 +444,7 @@ impl Studio {
                 if let Some(text) = handbook["text"].as_str() {
                     let handbook_agent = txt(&handbook, "handbook");
                     ui.label(skin::heading(agent_label(&handbook_agent), 16.0));
+                    ui.label(skin::subtle(txt(&handbook, "source")));
                     ui.label(text);
                 }
             });

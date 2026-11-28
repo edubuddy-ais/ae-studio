@@ -314,7 +314,7 @@ pub async fn check_lab(
     Ok(Json(json!({"lab_id":request.lab_id,"results":results})))
 }
 
-async fn compile_luau(workspace: &FsPath, text: &str) -> (&'static str, String) {
+pub(crate) async fn compile_luau(workspace: &FsPath, text: &str) -> (&'static str, String) {
     let Some(compiler) = env::var_os("AE_LUAU_COMPILE").filter(|path| !path.is_empty()) else {
         return (
             "skipped",

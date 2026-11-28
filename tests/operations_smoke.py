@@ -111,7 +111,7 @@ def live_backend(binary, folder, gateway_port):
             "if sys.argv[1:] == ['login', 'status']: raise SystemExit(0)\n"
             "assert '--sandbox' in sys.argv and 'read-only' in sys.argv and sys.argv[-1] == '-'\n"
             "text = sys.stdin.read()\n"
-            "assert 'Review progression constraints.' in text and 'Updated stability' in text, text\n"
+            "assert 'MissionCompilerCheck' in text or ('Review progression constraints.' in text and 'Updated stability' in text), text\n"
             "assert 'Ae Studio Academy handbook for codex' in text, text\n"
             "print('CLI fixture received approved specialist and current vault context')\n",
             encoding="utf-8",
@@ -233,6 +233,9 @@ def check_collaboration(req, folder):
 
 
 def check_company_chat(req, folder, calls):
+    handbook = folder/"vault"/"Ae Studio Academy"/"Handbooks"/"creative-director.md"
+    handbook.parent.mkdir(parents=True)
+    handbook.write_text("Imported Academy standard: preserve the approved neutral palette.",encoding="utf-8")
     source = folder/"project"/"Lighting.txt"
     source.write_text("Expected approved lighting: warm amber with neutral shadows.",encoding="utf-8")
     req("/v1/queue/pause", {"paused": True})
@@ -250,6 +253,10 @@ def check_company_chat(req, folder, calls):
     request = calls[-1]["messages"][-1]["content"]
     assert len(calls) == before+1 and "warm amber with neutral shadows" in request
     assert "Ae Studio Academy handbook for creative-director" in request
+    assert "Imported Academy standard" in request
+    academy = req("/v1/academy/creative-director")
+    assert academy["source"] == "Ae Studio Academy/Handbooks/creative-director.md"
+    assert any(e["kind"]=="academy" and json.loads(e["detail"])["revision"]==academy["revision"] for e in detail["trace"])
     assert "fixture only" in request
     assert "Fixture output" in detail["tasks"][0]["result"]
     decision = f"/v1/studio/missions/{result['workflow']}/decision"
@@ -257,7 +264,7 @@ def check_company_chat(req, folder, calls):
     final = req(path)
     assert final["delivery_ready"] and final["actual_game_changes_verified"] is False
     req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":final["delivery_hash"]})
-    assert req(path)["stage"] == "completed" and len(calls) == before+1
+    assert req(path)["stage"] == "accepted_advisory" and len(calls) == before+1
     print("CEO chat routed the actual project reference and Academy handbook to one loopback model call")
     collab = req("/v1/company/chat",{"instruction":"Create a gamepass icon with a silver badge","mode":"team"},status=202)
     collaborate = f"/v1/company/chat/{collab['thread']}"
@@ -274,6 +281,42 @@ def check_company_chat(req, folder, calls):
     assert "Use a matte finish" in request and "Approved planning handoff from creative-director" in request
     assert final["reviews"][0]["decision"] == "approve"
     print("Bounded specialist assistance and CEO review notes reached the delivery task")
+    image = folder/"project"/"Reference.jpg"
+    shutil.copyfile(ROOT/"src"/"desktop_assets"/"project-concept.jpg",image)
+    image_mission = req("/v1/company/chat", {"instruction":"Review these Roblox visuals",
+        "mode":"solo","references":["Reference.jpg"],"analyze_images":True},status=202)
+    image_path = f"/v1/company/chat/{image_mission['thread']}"
+    wait_until(req,image_path,lambda state:state["plan_ready"])
+    payload = calls[-1]["messages"][-1]["content"]
+    url = next(part["image_url"]["url"] for part in payload if part["type"]=="image_url")
+    assert url.startswith("data:image/jpeg;base64,")
+    assert base64.b64decode(url.split(",",1)[1]) == image.read_bytes()
+    print("Company vision route received the exact approved reference bytes")
+    if os.name != "nt" and os.environ.get("AE_LUAU_COMPILE"):
+        check_mission = req("/v1/company/chat", {"instruction":"Prepare MissionCompilerCheck Luau script"},status=202)
+        check_path = f"/v1/company/chat/{check_mission['thread']}"
+        decision = f"/v1/studio/missions/{check_mission['workflow']}/decision"
+        ready = wait_until(req,check_path,lambda state:state["plan_ready"])
+        req(decision,{"phase":"plan","decision":"approve","snapshot_hash":ready["plan_hash"]})
+        ready = wait_until(req,check_path,lambda state:state["delivery_ready"])
+        req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":ready["delivery_hash"]})
+        owner = next(task["id"] for task in ready["tasks"] if task["phase"]=="delivery")
+        args = {"task_id":owner,"path":"MissionCheck.luau","base_hash":"missing"}
+        failed = req("/v1/proposals",dict(args,content="local = broken"))
+        req(f"/v1/proposals/{failed['id']}/apply",{},status=400)
+        assert not (folder/"project"/"MissionCheck.luau").exists()
+        fixed = req("/v1/proposals",dict(args,content="return 42"))
+        proposal_url = f"/v1/proposals/{fixed['id']}"
+        assert req(proposal_url+"/apply",{})["state"]=="applied"
+        assert (folder/"project"/"MissionCheck.luau").read_text()=="return 42"
+        evidence = req(check_path)
+        checks = [json.loads(e["detail"])["status"] for e in evidence["trace"] if e["kind"]=="luau_check"]
+        assert checks == ["passed","failed"] and not evidence["actual_game_changes_verified"]
+        assert req(proposal_url+"/rollback",{})["state"]=="rolled_back"
+        assert not (folder/"project"/"MissionCheck.luau").exists()
+        print("Mission proposal rejected invalid Luau, applied corrected Luau, and rolled back the actual file")
+
+
 
 
 def check_checkpoints(req, folder):

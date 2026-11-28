@@ -1437,6 +1437,7 @@ impl Studio {
                     if let Ok(record) = serde_json::from_str::<Value>(&detail) {
                         let agent = txt(&record, "handbook");
                         let revision = txt(&record, "revision");
+                        ui.label(skin::subtle(txt(&record, "source")));
                         ui.label(skin::subtle(format!(
                             "{} · Revision {}", agent_label(&agent), revision.chars().take(12).collect::<String>()
                         )));

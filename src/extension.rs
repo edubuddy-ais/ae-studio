@@ -126,7 +126,14 @@ pub async fn run_interruptible(
     if cancelled(a, id) {
         return Err("Cancelled by owner".into());
     }
-    let run = run_task(a, t, prompt);
+    let run = async {
+        if !a.mock {
+            if let Some(review) = company_chat::analyze_references(a, id, &prompt).await? {
+                return Ok(review);
+            }
+        }
+        run_task(a, t, prompt).await
+    };
     tokio::pin!(run);
     loop {
         tokio::select! {r=&mut run=>{return if cancelled(a,id){Err("Cancelled by owner".into())}else{r}},_ = tokio::time::sleep(Duration::from_millis(300))=>{if cancelled(a,id){return Err("Cancelled by owner".into())}}}

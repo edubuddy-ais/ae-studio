@@ -1707,6 +1707,7 @@ name = "nexus-backend"
 version = "0.5.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "eframe",
  "hex",
  "image",

@@ -4,7 +4,8 @@ const HANDBOOKS: &str = include_str!("../knowledge/academy/handbooks.md");
 
 pub(crate) struct Handbook {
     pub agent: String,
-    pub text: &'static str,
+    pub text: String,
+    pub source: String,
     pub revision: String,
 }
 
@@ -19,8 +20,50 @@ pub(crate) fn lookup(agent: &str) -> Result<Handbook, String> {
     Ok(Handbook {
         agent: agent.to_owned(),
         revision: hash(entry),
-        text: entry,
+        text: entry.into(),
+        source: "embedded:knowledge/academy/handbooks.md".into(),
     })
+}
+
+pub(crate) fn retrieve(a: &App, agent: &str) -> Result<Handbook, String> {
+    if !valid_id(agent) {
+        return Err("Invalid Academy agent ID".into());
+    }
+    let root = a
+        .vault
+        .canonicalize()
+        .map_err(|_| "Academy vault unavailable")?;
+    let folder = env::var_os("AE_ACADEMY_FOLDER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("Ae Studio Academy"));
+    if !folder
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Academy folder must be relative to the vault".into());
+    }
+    for subfolder in ["Handbooks", "Agent Handbooks", ""] {
+        let relative = folder.join(subfolder).join(format!("{agent}.md"));
+        let source = root.join(&relative);
+        let resolved = match source.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("Cannot resolve Academy handbook".into()),
+        };
+        if !resolved.starts_with(&root) {
+            return Err("Academy handbook escapes the vault".into());
+        }
+        let content = read_small(&source, 128 * 1024)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("Academy handbook must be nonempty UTF-8 and at most 128 KiB")?;
+        return Ok(Handbook {
+            agent: agent.into(),
+            revision: hash(&content),
+            text: chars(&providers::redact(a, content), 4800),
+            source: relative.to_string_lossy().replace('\\', "/"),
+        });
+    }
+    lookup(agent)
 }
 
 pub(crate) async fn get(
@@ -30,10 +73,10 @@ pub(crate) async fn get(
 ) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
     let assignment = profiles::assignment(&a, &agent).map_err(bad)?;
-    let handbook = lookup(&assignment.lead).map_err(internal)?;
+    let handbook = retrieve(&a, &assignment.lead).map_err(internal)?;
     Ok(Json(json!({
         "agent": agent, "handbook": handbook.agent, "revision": handbook.revision,
-        "text": handbook.text
+        "text": handbook.text, "source": handbook.source
     })))
 }
 
