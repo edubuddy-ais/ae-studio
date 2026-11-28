@@ -126,6 +126,7 @@ impl Studio {
                     self.send("proposals", "/v1/proposals", None);
                 }
                 3 => self.refresh_collaboration(),
+                6 => self.send("reusable", "/v1/library/reusable", None),
                 5 => {
                     self.send("memory_events", "/v1/memory/events", None);
                     self.send("skills", "/v1/skills", None);

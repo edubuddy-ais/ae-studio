@@ -125,6 +125,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             .env("NEXUS_KNOWLEDGE", &knowledge)
             .env("NEXUS_PORT", port.to_string())
             .env("AE_MCP_CONFIG", base.join("mcp.json"))
+            .env("AE_REUSABLE_ROOT", base.join("Reusable"))
             .stdin(Stdio::null());
         let python = exe(&bundle.join("runtime"), "python");
         if python.is_file() {

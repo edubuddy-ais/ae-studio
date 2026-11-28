@@ -13,6 +13,7 @@ mod core_knowledge;
 mod extension;
 mod profiles;
 mod providers;
+mod reusable;
 #[cfg(windows)]
 mod secrets;
 mod tools_guard;
@@ -965,6 +966,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/tools/begin", post(tools_guard::begin))
         .route("/v1/tools/end", post(tools_guard::end))
         .route("/v1/project/scan", get(extension::scan))
+        .route("/v1/library/reusable", get(reusable::list).post(reusable::save))
+        .route("/v1/library/reusable/{id}/add", post(reusable::add))
         .route("/v1/project/file", post(assets::read_file))
         .route("/v1/workflows/draft", post(extension::draft))
         .route("/v1/tasks/{id}/retry", post(extension::retry))

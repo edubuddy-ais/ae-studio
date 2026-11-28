@@ -8,6 +8,16 @@ pub struct Proposal {
     content: String,
 }
 pub(crate) fn target(a: &App, name: &str) -> ResultApi<PathBuf> {
+    let p = project_path(a, name)?;
+    if !["lua", "luau", "json", "md", "txt"]
+        .contains(&p.extension().and_then(|x| x.to_str()).unwrap_or(""))
+    {
+        return Err(bad("Only project text files are supported"));
+    }
+    Ok(p)
+}
+
+pub(crate) fn project_path(a: &App, name: &str) -> ResultApi<PathBuf> {
     if name.len() > 240
         || name.split('/').any(|s| {
             s.is_empty()
@@ -34,11 +44,6 @@ pub(crate) fn target(a: &App, name: &str) -> ResultApi<PathBuf> {
         {
             return Err(bad("Symlinks forbidden"));
         }
-    }
-    if !["lua", "luau", "json", "md", "txt"]
-        .contains(&p.extension().and_then(|x| x.to_str()).unwrap_or(""))
-    {
-        return Err(bad("Only project text files are supported"));
     }
     if !within(p.parent().ok_or_else(|| bad("No parent"))?, &a.project) {
         return Err(bad("Parent must exist inside project"));

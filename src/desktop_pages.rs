@@ -1498,6 +1498,7 @@ impl Studio {
             });
         });
         let files = items(&self.data("inventory"));
+        self.reusable_library(ui, &files);
         let width = ui.available_width();
         if width >= 720.0 {
             let inventory = width * 0.58;
@@ -1511,6 +1512,53 @@ impl Studio {
             self.asset_list(ui, &files);
             self.asset_detail(ui, &files);
         }
+    }
+
+    fn reusable_library(&mut self, ui: &mut Ui, files: &[Value]) {
+        let catalog = self.data("reusable");
+        skin::card(ui, |ui| {
+            ui.collapsing("Reusable assets and scripts", |ui| {
+                if ui.add_enabled_ui(self.pending == 0, |ui| skin::button(ui, Icon::Refresh, "Reload library", false)).inner.clicked() {
+                    self.send("reusable", "/v1/library/reusable", None);
+                }
+                if let Some(source) = files.iter().find(|file| file["path"].as_str() == self.library_selection.as_deref()) {
+                    let path = txt(source, "path").replace('\\', "/");
+                    if ["lua","luau","json","md","txt","png","jpg","jpeg","wav","ogg","mp3","fbx","glb","obj","blend","rbxm","rbxmx"]
+                        .contains(&source["kind"].as_str().unwrap_or_default()) {
+                        ui.label(skin::subtle(&path));
+                        if ui.add_enabled_ui(self.pending == 0, |ui| skin::button(ui, Icon::Plus, "Save selected file to library", true)).inner.clicked() {
+                            self.send("reusable_saved", "/v1/library/reusable", Some(json!({"path":path})));
+                        }
+                    }
+                }
+                let mut selected = self.reuse_selection;
+                egui::ComboBox::from_id_salt("reusable_asset")
+                    .selected_text(selected.map(|id| format!("Library entry #{id}")).unwrap_or_else(|| "Choose a saved file".into()))
+                    .show_ui(ui, |ui| {
+                        for item in catalog.as_array().into_iter().flatten() {
+                            let id = item["id"].as_i64().unwrap_or_default();
+                            ui.selectable_value(&mut selected, Some(id), format!("{} · {} bytes", txt(item,"name"),item["bytes"]));
+                        }
+                    });
+                if selected != self.reuse_selection {
+                    self.reuse_selection = selected;
+                    self.reuse_destination.clear();
+                }
+                if let Some(asset) = catalog.as_array().into_iter().flatten().find(|a| selected.is_some_and(|id| a["id"] == id)) {
+                    ui.label(skin::heading(txt(asset,"name"), 15.0));
+                    ui.label(skin::subtle(format!("SHA-256 {}", txt(asset,"digest"))));
+                    input(ui,&mut self.reuse_destination,"New project-relative file path");
+                    if ui.add_enabled_ui(self.pending == 0 && !self.reuse_destination.trim().is_empty(), |ui| {
+                        skin::button(ui, Icon::Plus, "Copy into project", true)
+                    }).inner.clicked() {
+                        let id = asset["id"].as_i64().unwrap_or_default();
+                        self.send("reusable_added", &format!("/v1/library/reusable/{id}/add"), Some(json!({
+                            "destination": self.reuse_destination.trim().replace('\\', "/"), "digest": asset["digest"]
+                        })));
+                    }
+                }
+            });
+        });
     }
 
     fn asset_list(&mut self, ui: &mut Ui, files: &[Value]) {

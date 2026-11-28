@@ -84,3 +84,8 @@ Live provider calls, Obsidian application integration, Roblox Studio, real devic
 - The desktop exposes Researcher requests and results, Artist recipe review and local PNG rendering, VFX/SFX discussion and approved WAV rendering, Roblox upload staging and a staged PNG thumbnail, receipt refresh, explicit access grants and integration proposals. Live local fixtures produced PNG and WAV bytes and tested upload staging and stale approvals. No external Roblox upload was made.
 - Studio status queries the allowlisted, discovered read-only MCP capabilities. A local stdio fixture verified the response and denied an unapproved tool. Studio/ForgeGUI schemas and upstream accounts still require an actual connected environment.
 - Linux verification passed 29 Rust tests, 12 Python tests and three HTTP integration suites, including actual Blender and Luau runs. The Windows x64 cross-target Cargo check passed. Routine CI pushes keep Windows and Linux tests active. Installer packaging now requires explicit workflow dispatch. No installer was rebuilt in this phase.
+
+## Reusable library
+
+- **Library → Reusable assets and scripts** saves explicit project selections as exact, deduplicated copies. The catalog is shared within a launcher profile, with mock and laboratory catalogs scoped separately. Copying requires the saved SHA-256 fingerprint and a new project-relative destination. The operation refuses existing targets and uses no model calls.
+- Local tests verified byte-identical Luau and PNG copies, uppercase extensions, stale fingerprints, traversal rejection and overwrite protection. A separate test saved a script from one backend and reused it from a distinct project backend sharing the same profile catalog.

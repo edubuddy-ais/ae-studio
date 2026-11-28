@@ -148,6 +148,8 @@ struct Studio {
     playtest_device: usize,
     library_selection: Option<String>,
     library_preview: Option<egui::TextureHandle>,
+    reuse_selection: Option<i64>,
+    reuse_destination: String,
     playtest_preview: Option<(String, i64, egui::TextureHandle)>,
     note_selection: usize,
     verified_id: String,
@@ -247,6 +249,8 @@ impl Studio {
             playtest_device: 0,
             library_selection: None,
             library_preview: None,
+            reuse_selection: None,
+            reuse_destination: String::new(),
             playtest_preview: None,
             note_selection: 0,
             verified_id: String::new(),
@@ -385,6 +389,14 @@ impl Studio {
                         continue;
                     } else if self.checkpoint_reply(&r.tag, &v) {
                         continue;
+                    } else if r.tag == "reusable_saved" {
+                        self.notice = "Saved the exact asset to the reusable library".into();
+                        self.reuse_selection = v["id"].as_i64();
+                        self.reuse_destination.clear();
+                        self.send("reusable", "/v1/library/reusable", None);
+                    } else if r.tag == "reusable_added" {
+                        self.notice = format!("Added {}", txt(&v,"path"));
+                        self.send("inventory", "/v1/project/scan", None);
                     } else if r.tag == "mission_created" {
                         self.company.created(&v);
                         self.cache.remove("mission_preview");

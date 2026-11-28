@@ -163,7 +163,7 @@ def wait_until(req, path, predicate, timeout=25):
     raise AssertionError((path, state))
 
 
-def check_collaboration(req):
+def check_collaboration(req, folder):
     req("/v1/queue/pause", {"paused": False})
     art = req("/v1/artist/plan", {"brief": "Test an original Roblox diamond icon"}, status=202)
     art_path = f"/v1/artist/{art['task']}/review"
@@ -173,6 +173,11 @@ def check_collaboration(req):
     req("/v1/artist/render", dict(approved, result_hash="stale"), status=409)
     png = req("/v1/artist/render", approved)
     assert Path(png["path"]).read_bytes().startswith(b"\x89PNG")
+    art_copy = folder/"project"/"FixtureIcon.PNG"
+    shutil.copyfile(png["path"],art_copy)
+    saved_image = req("/v1/library/reusable", {"path":"FixtureIcon.PNG"})
+    req(f"/v1/library/reusable/{saved_image['id']}/add", {"destination":"ReusedIcon.png","digest":saved_image["digest"]})
+    assert (folder/"project"/"ReusedIcon.png").read_bytes() == art_copy.read_bytes()
     staged = req("/v1/roblox/uploads", {"source": png["upload_source"], "kind": "Image",
                  "name": "Fixture icon", "description": "Local approval test",
                  "task_id": art["task"], "rights_confirmed": True}, status=202)
@@ -231,6 +236,14 @@ def check_checkpoints(req, folder):
     current = req(path + "/compare", args)
     assert req(path+"/restore", dict(args, current_hash=current["current_hash"]))["state"] == "restored"
     assert game.read_text(encoding="utf-8").strip() == "return 10"
+    reusable = req("/v1/library/reusable", {"path":"src/Inventory.luau"})
+    assert req("/v1/library/reusable", {"path":"src/Inventory.luau"})["id"] == reusable["id"]
+    copy_path = f"/v1/library/reusable/{reusable['id']}/add"
+    req(copy_path,{"destination":"../outside.luau","digest":reusable["digest"]},status=400)
+    req(copy_path,{"destination":"src/Copy.luau","digest":"stale"},status=400)
+    req(copy_path,{"destination":"src/Copy.luau","digest":reusable["digest"]})
+    assert (scripts/"Copy.luau").read_bytes() == game.read_bytes()
+    req(copy_path,{"destination":"src/Copy.luau","digest":reusable["digest"]},status=409)
     lab = req(path + "/lab", {})
     clone = Path(lab["project"]) / "src" / "Inventory.luau"
     assert clone.read_bytes() == game.read_bytes()
@@ -342,7 +355,7 @@ def main():
                 secrets = db.execute("SELECT secret FROM provider_connections").fetchall()
                 assert len(secrets) == (1 if os.name == "nt" else 0)
                 assert all(KEY.encode() not in row[0] for row in secrets)
-            check_collaboration(req)
+            check_collaboration(req, folder)
     print("Live local workflow, vault, profiles, external tool exclusion and vision fixture passed")
 
 
