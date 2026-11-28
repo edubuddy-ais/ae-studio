@@ -36,6 +36,23 @@ def mcp(mode,server,filename=None):
     # No agent chooses these arguments. The owner supplies and approves the entire call file.
     with Client(spec) as c:
         if mode=='mcp-list':return c.tools()
+        if mode=='mcp-status':
+            observed=[]
+            discovered={tool['name']:tool.get('inputSchema',{}) for tool in c.tools()}
+            allowed=set(spec.get('allowedTools',[]))
+            for name in ('list_roblox_studios','get_studio_state'):
+                schema=discovered.get(name)
+                if name not in allowed or not isinstance(schema,dict) or schema.get('type')!='object' or schema.get('required'):
+                    continue
+                result=c.request('tools/call',{'name':name,'arguments':{}},timeout=12)
+                text=[item['text'] for item in result.get('content',[]) if isinstance(item,dict) and item.get('type')=='text' and isinstance(item.get('text'),str)]
+                if isinstance(result.get('structuredContent'),dict):
+                    text.append(json.dumps(result['structuredContent'],ensure_ascii=False))
+                if text:
+                    observed.append({'tool':name,'text':'\n'.join(text)[:3000]})
+            if not observed:
+                raise ValueError('No allowlisted Roblox Studio status tool with a compatible schema returned textual evidence')
+            return {'studio_status':observed}
         p=json.loads(pathlib.Path(filename).read_text(encoding='utf-8-sig'));name=p['tool']
         if name not in set(spec.get('allowedTools',[])) or name not in {t['name'] for t in c.tools()}:raise ValueError('Tool not allowlisted or discovered')
         if not isinstance(p.get('arguments'),dict):raise ValueError('Arguments must be an object')
@@ -44,7 +61,7 @@ def mcp(mode,server,filename=None):
 def main():
     mode,*args=sys.argv[1:]
     if mode=='blender':result=blender(*args)
-    elif mode in ('mcp-list','mcp-call'):result=mcp(mode,*args)
+    elif mode in ('mcp-list','mcp-call','mcp-status'):result=mcp(mode,*args)
     elif mode=='playtest':result=playtest(CONFIG,*args)
     elif mode=='upload':
         from roblox_upload import upload_spec

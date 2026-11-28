@@ -66,17 +66,28 @@ with tempfile.TemporaryDirectory() as td:
         else:raise AssertionError(t)
         assert 'MOCK ONLY' in t['result']
         events = [e for e in req('/v1/memory/events')[1] if e['task']==t['id']]
-        assert [e['kind'] for e in events]==['handoff','retrieve'],events
+        assert [e['kind'] for e in events]==['handoff','retrieve','academy'],events
         assert json.loads(events[1]['detail'])
+        handbook = req('/v1/academy/'+t['agent'])[1]
+        assert handbook['text'] and json.loads(events[2]['detail'])['revision'] == handbook['revision']
         assert 'Evidence classification: mock only' in (vault / events[0]['detail']).read_text(encoding='utf-8')
         code,d=req(p+'/decision',{'decision':'approved'});assert code==200 and d['changes_applied'] is False
         assert req(p+'/decision',{'decision':'rejected'})[0]==409
         assert req('/v1/emergency-stop',{})[1]['paused'] is True
-        brief={'brief':'Roblox inventory','departments':['codex'],'qa':'none'}
+        brief={'brief':'Roblox inventory','title':'Inventory milestone','departments':['codex'],'qa':'none'}
         assert req('/v1/studio/missions',brief,token=None)[0]==401
-        code,mission=req('/v1/studio/missions',brief)
+        assert req('/v1/studio/missions/preview',brief,token=None)[0]==401
+        assert req('/v1/studio/missions/preview',dict(brief,due_utc='2030-02-30 09:00'))[0]==400
+        code,preview=req('/v1/studio/missions/preview',brief)
+        assert code==200 and [turn['agent'] for turn in preview['turns']]==['codex','codex']
+        assert not req('/v1/studio/missions')[1]
+        approved_draft=dict(brief,preview_hash=preview['preview_hash'])
+        assert req('/v1/studio/missions',dict(approved_draft,brief='Changed scope'))[0]==409
+        code,mission=req('/v1/studio/missions',approved_draft)
         assert code==202 and len(mission['tasks'])==2
+        assert req('/v1/studio/missions',approved_draft)[0]==409
         mid=mission['workflow']; mp=f'/v1/studio/missions/{mid}'
+        assert req('/v1/studio/missions')[1][0]['title']=='Inventory milestone'
         ms=req(mp)[1]; assert ms['state']=='planning' and not ms['plan_ready']
         assert req(mp+'/decision',{'phase':'plan','decision':'approve','snapshot_hash':'wrong'})[0]==409
         assert req('/v1/queue/pause',{'paused':False})[0]==200
@@ -94,6 +105,20 @@ with tempfile.TemporaryDirectory() as td:
         else:raise AssertionError(ms)
         assert req(mp+'/decision',{'phase':'delivery','decision':'approve','snapshot_hash':ms['delivery_hash']})[0]==200
         assert req(mp)[1]['state']=='accepted'
+        scheduled=dict(brief, title='Scheduled concepts', parallel_concepts=True,
+                       start_utc='2099-12-20 01:00', due_utc='2099-12-20 02:00')
+        code, preview=req('/v1/studio/missions/preview',scheduled)
+        assert code==200 and [t['concept'] for t in preview['turns'][:2]]==['Concept A','Concept B']
+        assert not any(t['depends_on'] for t in preview['turns'][:2])
+        code, planned=req('/v1/studio/missions',dict(scheduled,preview_hash=preview['preview_hash']))
+        assert code==202
+        scheduled_path=f"/v1/studio/missions/{planned['workflow']}"
+        time.sleep(1.3)
+        delayed=req(scheduled_path)[1]
+        assert req('/v1/studio/missions')[1][0]['scheduled'] is True
+        assert all(task['status']=='queued' for task in delayed['tasks'])
+        assert req(scheduled_path+'/decision', {'phase':'plan','decision':'reject','snapshot_hash':delayed['plan_hash']})[0]==200
+        assert all(task['status']=='cancelled' for task in req(scheduled_path)[1]['tasks'])
         assert req('/v1/emergency-stop',{})[1]['paused'] is True
         assert req('/v1/audiovisual/plan',{'brief':'Roblox fire slash'},token=None)[0]==401
         code,av=req('/v1/audiovisual/plan',{'brief':'Roblox fire slash'})

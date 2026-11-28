@@ -141,6 +141,7 @@ impl Studio {
             "Agents",
             "Assign development tasks and monitor the team",
         );
+        self.academy_panel(ui);
         let tasks = items(&self.data("tasks"));
         let width = ui.available_width();
         if width >= 900.0 {
@@ -427,18 +428,28 @@ impl Studio {
                 }
             });
         });
-        tabs(
+        let changed = tabs(
             ui,
             &mut self.workflow_tab,
             &[
                 (Icon::Layers, "Tasks"),
                 (Icon::Plus, "Plan workflow"),
                 (Icon::Shield, "File approvals"),
+                (Icon::Team, "Company"),
+                (Icon::Shield, "Checkpoints"),
             ],
         );
+        if changed && self.workflow_tab == 3 {
+            self.refresh_company();
+        }
+        if changed && self.workflow_tab == 4 {
+            self.refresh_checkpoints();
+        }
         match self.workflow_tab {
             1 => self.workflow_builder(ui),
             2 => self.file_approvals(ui),
+            3 => self.company_page(ui),
+            4 => self.checkpoints_page(ui),
             _ => {
                 let width = ui.available_width();
                 if width >= 735.0 {
@@ -708,7 +719,7 @@ impl Studio {
             "Studio",
             "Inspect, create and prepare Roblox project assets",
         );
-        tabs(
+        let changed = tabs(
             ui,
             &mut self.studio_tab,
             &[
@@ -719,11 +730,20 @@ impl Studio {
                 (Icon::Link, "Integrations"),
             ],
         );
+        if changed {
+            self.refresh_collaboration();
+        }
         match self.studio_tab {
             1 => self.blender_panel(ui),
             2 => self.code_panel(ui),
-            3 => self.effects_panel(ui),
-            4 => self.studio_connections(ui),
+            3 => {
+                self.creative_collaboration(ui);
+                self.effects_panel(ui);
+            }
+            4 => {
+                self.studio_connections(ui);
+                self.upload_review(ui);
+            }
             _ => self.studio_project(ui),
         }
         self.tool_panel(ui);
@@ -959,6 +979,9 @@ impl Studio {
                 if skin::button(ui, Icon::Search, "Discover tools", false).clicked() {
                     self.launch("mcp-list", vec![self.tool_server.clone()]);
                 }
+                if skin::button(ui, Icon::Monitor, "Inspect live Studio", false).clicked() {
+                    self.launch("mcp-status", vec![self.tool_server.clone()]);
+                }
                 if skin::button(ui, Icon::Play, "Execute approved call", false).clicked() {
                     self.launch(
                         "mcp-call",
@@ -1009,6 +1032,10 @@ impl Studio {
                         .map(|(_, rest)| rest.trim())
                         .and_then(parse_value);
                     if let Some(value) = output {
+                        for observation in value["studio_status"].as_array().into_iter().flatten() {
+                            ui.label(skin::heading(txt(observation, "tool"), 13.0));
+                            ui.label(txt(observation, "text"));
+                        }
                         for label in ["path", "receipt"] {
                             if let Some(path) = value[label].as_str() {
                                 ui.label(path);
@@ -1394,10 +1421,10 @@ impl Studio {
                     Icon::Book,
                     &format!(
                         "{} · Task #{task}",
-                        if kind == "retrieve" {
-                            "Context retrieved"
-                        } else {
-                            "Handoff saved"
+                        match kind.as_str() {
+                            "retrieve" => "Context retrieved",
+                            "academy" => "Academy handbook retrieved",
+                            _ => "Handoff saved",
                         }
                     ),
                     &txt(&event, "created"),
@@ -1405,6 +1432,14 @@ impl Studio {
                 if kind == "retrieve" {
                     if let Ok(paths) = serde_json::from_str::<Vec<String>>(&detail) {
                         text_list(ui, "Notes", &paths);
+                    }
+                } else if kind == "academy" {
+                    if let Ok(record) = serde_json::from_str::<Value>(&detail) {
+                        let agent = txt(&record, "handbook");
+                        let revision = txt(&record, "revision");
+                        ui.label(skin::subtle(format!(
+                            "{} · Revision {}", agent_label(&agent), revision.chars().take(12).collect::<String>()
+                        )));
                     }
                 } else {
                     ui.label(skin::subtle(detail));

@@ -2,6 +2,7 @@
 use super::*;
 use image::{Rgba,RgbaImage};
 use std::io::Write;
+use serde::Serialize;
 const SPEC:&str=r#"Return ONLY JSON {"background":[18,23,36,255],"shapes":[{"kind":"circle","x":256,"y":256,"w":360,"h":360,"color":[200,50,80,255]}],"handoff":"design intent and placement"}. Canvas is 512x512; 1–24 shapes in back-to-front order, kinds circle (ellipse), rect, diamond, triangle. x/y are center coordinates 0..512, w/h are size 1..512, RGBA 0..255. Use transparency as needed. For game-pass icon keep important art inside the central circle; no text or external assets. This is procedural icon art, not photorealistic generation."#;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,15 +13,14 @@ pub async fn plan(State(a):State<App>,h:HeaderMap,Json(b):Json<Brief>)->ResultAp
     let id=enqueue(&a,&NewTask{agent:"artist".into(),prompt:format!("Design original Roblox UI graphic, decal or game-pass image. {SPEC}\nBrief: {}",workflow::redact(&b.brief)),skills:vec![]})?;
     Ok((StatusCode::ACCEPTED,Json(json!({"task":id,"renderer":"procedural PNG","approval_required":true}))))
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Shape{kind:String,x:f32,y:f32,w:f32,h:f32,color:[u8;4]}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recipe{background:[u8;4],shapes:Vec<Shape>,handoff:String}
 fn parse(s:&str)->Result<Recipe,String>{
-    let mut s=s.trim();
-    if s.starts_with("Gateway route (reported): ")||s.starts_with("Ae gateway route: "){s=s.split_once('\n').ok_or("Missing art recipe")?.1.trim();}
+    let mut s=providers::response_body(s);
     let fence=char::from(96).to_string().repeat(3);
     if let Some(v)=s.strip_prefix(&format!("{fence}json\n")){s=v.strip_suffix(&fence).ok_or("Invalid art recipe fence")?.trim();}
     let r:Recipe=serde_json::from_str(s).map_err(|_|"Invalid art recipe JSON")?;
@@ -29,6 +29,32 @@ fn parse(s:&str)->Result<Recipe,String>{
         if !["circle","rect","diamond","triangle"].contains(&a.kind.as_str())||![a.x,a.y,a.w,a.h].iter().all(|v|v.is_finite())||!(0.0..=512.0).contains(&a.x)||!(0.0..=512.0).contains(&a.y)||!(1.0..=512.0).contains(&a.w)||!(1.0..=512.0).contains(&a.h){return Err("Invalid shape".into());}
     }
     Ok(r)
+}
+pub async fn review(State(a): State<App>, h: HeaderMap, Path(id): Path<i64>) -> ResultApi<Json<Value>> {
+    auth(&a,&h)?;
+    let db = a.db.lock().map_err(internal)?;
+    let (status, result): (String, Option<String>) = db.query_row(
+        "SELECT status,result FROM tasks WHERE id=?1 AND agent='artist'",
+        [id], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().map_err(internal)?.ok_or_else(|| bad("Artist task not found"))?;
+    let mut view = json!({"task":id,"status":status,"ready":false,"mock":a.mock});
+    if let Some(result) = result {
+        if status == "completed" && !a.mock {
+            match parse(&result) {
+                Ok(recipe) => {
+                    view["handoff"] = json!(recipe.handoff);
+                    view["shapes"] = json!(recipe.shapes);
+                    view["background"] = json!(recipe.background);
+                    view["result_hash"] = json!(hash(&result));
+                    view["ready"] = json!(studio_company::allow_proposal(&db, id).is_ok());
+                }
+                Err(error) => view["detail"] = json!(error),
+            }
+        } else {
+            view["detail"] = json!(result);
+        }
+    }
+    Ok(Json(view))
 }
 fn render_image(r:&Recipe)->RgbaImage{
     let mut img=RgbaImage::from_pixel(512,512,Rgba(r.background));

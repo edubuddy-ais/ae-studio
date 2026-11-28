@@ -1,6 +1,12 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #[path = "desktop_home.rs"]
 mod home;
+#[path = "desktop_company.rs"]
+mod company_ui;
+#[path = "desktop_collaboration.rs"]
+mod collaboration_ui;
+#[path = "desktop_checkpoints.rs"]
+mod checkpoint_ui;
 #[path = "desktop_pages.rs"]
 mod pages;
 #[path = "desktop_ui.rs"]
@@ -69,6 +75,11 @@ fn network(
                 None => client.get(url),
             }
             .bearer_auth(&key);
+            let req = if r.path.starts_with("/v1/roblox/uploads/") {
+                req.timeout(Duration::from_secs(100))
+            } else {
+                req
+            };
             let result = (|| {
                 let resp = req.send().map_err(|_| {
                     "Backend unavailable. Check launcher and local key.".to_string()
@@ -130,6 +141,9 @@ struct Studio {
     plan: pages::WorkflowDraft,
     plan_source: String,
     workflow_tab: usize,
+    company: company_ui::CompanyPanel,
+    collaboration: collaboration_ui::Collaboration,
+    checkpoints: checkpoint_ui::CheckpointPanel,
     brain_tab: usize,
     playtest_device: usize,
     library_selection: Option<String>,
@@ -226,6 +240,9 @@ impl Studio {
                 .unwrap_or_default(),
             plan_source: String::new(),
             workflow_tab: 0,
+            company: company_ui::CompanyPanel::default(),
+            collaboration: collaboration_ui::Collaboration::default(),
+            checkpoints: checkpoint_ui::CheckpointPanel::default(),
             brain_tab: 0,
             playtest_device: 0,
             library_selection: None,
@@ -307,11 +324,14 @@ impl Studio {
             self.send(tag, path, None)
         }
         match self.page {
+            2 if self.workflow_tab == 3 => self.refresh_company(),
+            2 if self.workflow_tab == 4 => self.refresh_checkpoints(),
             2 => {
                 self.send("workflows", "/v1/workflows", None);
                 self.send("proposals", "/v1/proposals", None)
             }
             7 => self.send("ai_settings", "/v1/settings/ai", None),
+            3 => self.refresh_collaboration(),
             5 => {
                 self.send("memory_events", "/v1/memory/events", None);
                 self.send("skills", "/v1/skills", None)
@@ -361,6 +381,15 @@ impl Studio {
                         if self.pending == 0 {
                             self.refresh();
                         }
+                    } else if self.collaboration_reply(&r.tag, &v) {
+                        continue;
+                    } else if self.checkpoint_reply(&r.tag, &v) {
+                        continue;
+                    } else if r.tag == "mission_created" {
+                        self.company.created(&v);
+                        self.cache.remove("mission_preview");
+                        self.notice = "Mission added to the roadmap".into();
+                        self.refresh_company();
                     } else if r.tag == "ai_settings_saved" {
                         self.ai_settings_draft = None;
                         self.cache.insert("ai_settings".into(), v);

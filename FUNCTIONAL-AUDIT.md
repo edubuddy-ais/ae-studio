@@ -17,7 +17,8 @@ This audit covers the actions reachable from the eight native pages and the loca
 
 - The project badge opens Settings. Open Studio and the Overview shortcuts navigate to existing pages. The application still opens one workspace per launcher profile.
 - Run 3 reviewers submits the three age profiles for the selected device. A six-profile run currently requires selecting each device in turn. Any inferred reactions are simulations.
-- The mission, research, artist render, audiovisual plan and Roblox upload review routes are available in the local API. The eight-page client currently uses its workflow builder, procedural asset tools, and separate explicitly approved upload helper for those surfaces.
+- Workflow now embeds Company Mode, the Meeting Room, milestone scheduling, and Researcher. Studio exposes Artist approvals, audiovisual discussion and rendering, and the Roblox upload review queue. The Upload review tests cover staging, exact image review and rejection. Remote operations require a configured Roblox account.
+- Workflow Checkpoints compares saved text files against the current project. The Lab creates separate project and vault folders and runs bounded syntax checks. Multi-file restore, automatic fix application and gameplay regression still need work.
 
 ## Local HTTP surface
 

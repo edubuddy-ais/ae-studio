@@ -119,10 +119,13 @@ impl Studio {
             self.page = page;
             self.page_transition = Some(Instant::now());
             match page {
+                2 if self.workflow_tab == 3 => self.refresh_company(),
+                2 if self.workflow_tab == 4 => self.refresh_checkpoints(),
                 2 => {
                     self.send("workflows", "/v1/workflows", None);
                     self.send("proposals", "/v1/proposals", None);
                 }
+                3 => self.refresh_collaboration(),
                 5 => {
                     self.send("memory_events", "/v1/memory/events", None);
                     self.send("skills", "/v1/skills", None);

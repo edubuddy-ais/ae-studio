@@ -71,3 +71,16 @@ Live provider calls, Obsidian application integration, Roblox Studio, real devic
 
 - The desktop helper negotiated stdio MCP with the official MCP Filesystem server 2.4.1. It discovered 16 tool schemas, read a file in the disposable project, rejected an out-of-scope read, and blocked a write outside the owner's tool allowlist. Roblox Studio and ForgeGUI schema verification still require those servers.
 - The final Linux verification repeated the actual Blender 4.3.2 generate, inspect, preview and export checks. The Windows HTTP tests use the controlled gateway fixture for account and vision behavior.
+
+## Company workspace, Academy and CEO approvals
+
+- **Workflow → Company** displays the persisted roadmap and Meeting Room. Assignment previews show real dependencies and task counts. A stable fingerprint binds the native create action to the preview, and identical open missions are rejected. Planning and delivery approvals use the backend's current snapshots. UTC starts respect the queue and existing provider caps. Milestone deadlines display overdue state. Two optional independent design tasks feed the coordinator and a side-by-side comparison while execution stays single-worker.
+- All 24 built-in agents have bounded Academy handbooks. Tasks record the handbook revision before inference, including playtest context retrieval. Custom specialists inherit their lead's handbook. Matching verified Obsidian corrections are prioritized for subsequent assignments. The evidence board orders applied file receipts and CEO-accepted mission deliverables and excludes mock tasks.
+- The native Linux window test exercised the entire mission control path with an isolated mock backend. HTTP tests exercised scheduled queue exclusion and exact CEO approvals. The live-mode loopback fixture verified persistence, model routing and an evidence-board entry.
+
+## Experimental Laboratory and department tools
+
+- Checkpoints save up to 20 selected project text files. Before/current comparisons bind the current hash to a per-file atomic restore. Lab copies are physically separate and include a fresh project and vault profile. Local tests verified stale restore rejection, copy independence, independent launcher startup, and Luau and JSON syntax checks. The official Luau 0.748 compiler detected an invalid edit and passed the exact restored source.
+- The desktop exposes Researcher requests and results, Artist recipe review and local PNG rendering, VFX/SFX discussion and approved WAV rendering, Roblox upload staging and a staged PNG thumbnail, receipt refresh, explicit access grants and integration proposals. Live local fixtures produced PNG and WAV bytes and tested upload staging and stale approvals. No external Roblox upload was made.
+- Studio status queries the allowlisted, discovered read-only MCP capabilities. A local stdio fixture verified the response and denied an unapproved tool. Studio/ForgeGUI schemas and upstream accounts still require an actual connected environment.
+- Linux verification passed 29 Rust tests, 12 Python tests and three HTTP integration suites, including actual Blender and Luau runs. The Windows x64 cross-target Cargo check passed. Routine CI pushes keep Windows and Linux tests active. Installer packaging now requires explicit workflow dispatch. No installer was rebuilt in this phase.

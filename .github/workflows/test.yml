@@ -1,5 +1,13 @@
 name: Rust backend tests
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_installer:
+        description: Build and smoke-test the Windows installer on main
+        type: boolean
+        default: false
 jobs:
   test:
     strategy:
@@ -39,7 +47,7 @@ jobs:
             target/release/ae-studio.exe
             target/release/nexus-backend.exe
           if-no-files-found: error
-      - if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+      - if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.build_installer
         name: Build and verify standalone Windows installer
         shell: pwsh
         run: |
@@ -53,7 +61,7 @@ jobs:
           python packaging/build_windows.py --binaries target/release --metadata "$env:RUNNER_TEMP/ae-metadata.json" --makensis "$nsis" --output dist
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
           ./tests/install_smoke.ps1 -Installer dist/AeStudio-Setup.exe
-      - if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+      - if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.build_installer
         uses: actions/upload-artifact@v4
         with:
           name: AeStudio-Windows-x64

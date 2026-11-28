@@ -76,6 +76,25 @@ pub async fn preview(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>)->Result
     let (mt,b):(String,Vec<u8>)=db.query_row("SELECT mime,bytes FROM roblox_uploads WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?.ok_or_else(||bad("Upload not found"))?;
     Ok(([(header::CONTENT_TYPE,mt),(header::CACHE_CONTROL,"no-store".into()),(header::X_CONTENT_TYPE_OPTIONS,"nosniff".into())],b).into_response())
 }
+pub async fn thumbnail(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>)->ResultApi<Json<Value>> {
+    auth(&a,&h)?;
+    let (review_hash, bytes): (String, Vec<u8>) = {
+        let db = a.db.lock().map_err(internal)?;
+        db.query_row("SELECT digest,bytes FROM roblox_uploads WHERE id=?1 AND mime='image/png' AND length(bytes)>0",
+            [id], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?
+            .ok_or_else(|| bad("No PNG to preview"))?
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(72 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|_| bad("Cannot decode staged PNG"))?;
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image.thumbnail(256,256).write_to(&mut encoded,image::ImageFormat::Png).map_err(internal)?;
+    Ok(Json(json!({"id":id,"review_hash":review_hash,"png":hex::encode(encoded.into_inner())})))
+}
 fn client()->Result<reqwest::Client,ApiError>{reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(45)).build().map_err(internal)}
 async fn payload(mut r:reqwest::Response)->Result<Value,ApiError>{
     if !r.status().is_success(){return Err(ApiError(StatusCode::BAD_GATEWAY,format!("Roblox HTTP {}",r.status().as_u16())));}

@@ -2,6 +2,7 @@ import json, os, pathlib, sys, tempfile, unittest
 from unittest.mock import patch
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'tools'))
 from mcp_bridge import Client,run_scenario
+import desktop_tools
 FAKE='''import json,sys
 for line in sys.stdin:
  m=json.loads(line)
@@ -13,6 +14,21 @@ for line in sys.stdin:
  print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':r}),flush=True)
 '''
 class Tests(unittest.TestCase):
+ def test_studio_status_uses_only_discovered_read_only_allowlist(self):
+  with tempfile.TemporaryDirectory() as td:
+   root=pathlib.Path(td)
+   server=root/'fake.py'
+   server.write_text(FAKE,encoding='utf-8')
+   config=root/'mcp.json'
+   spec={'command':sys.executable,'args':[str(server)],'allowedTools':['get_studio_state']}
+   config.write_text(json.dumps({'mcpServers':{'Roblox_Studio':spec}}),encoding='utf-8')
+   with patch.object(desktop_tools,'CONFIG',config):
+    self.assertEqual(desktop_tools.mcp('mcp-status','Roblox_Studio')['studio_status'],
+                     [{'tool':'get_studio_state','text':'fixture only'}])
+    spec['allowedTools']=['execute_luau']
+    config.write_text(json.dumps({'mcpServers':{'Roblox_Studio':spec}}),encoding='utf-8')
+    with self.assertRaisesRegex(ValueError,'No allowlisted'):
+     desktop_tools.mcp('mcp-status','Roblox_Studio')
  def test_subprocess_arguments_cannot_expand_application_secrets(self):
   with patch.dict(os.environ, {'GROQ_API_KEY':'fixture-credential'}):
    for arg in ['$GROQ_API_KEY', '${GROQ_API_KEY}', '%groq_api_key%']:

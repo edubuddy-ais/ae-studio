@@ -470,6 +470,19 @@ pub async fn json_response(mut response: reqwest::Response, limit: usize) -> Res
     serde_json::from_slice(&payload).map_err(|_| "Invalid provider response".into())
 }
 
+pub(crate) fn response_body(result: &str) -> &str {
+    let trimmed = result.trim();
+    if let Some((header, body)) = trimmed.split_once('\n') {
+        if header.starts_with("Gateway route (reported): ")
+            || header.starts_with("Ae gateway route: ")
+            || matches!(header, "Direct Groq (text evidence only)" | "Direct OpenRouter reviewer")
+        {
+            return body.trim();
+        }
+    }
+    trimmed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

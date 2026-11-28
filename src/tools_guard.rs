@@ -20,7 +20,7 @@ pub async fn begin(
 ) -> ResultApi<Json<Value>> {
     auth(&a, &headers)?;
     if a.mock
-        || !["blender", "mcp-list", "mcp-call", "upload", "vfx"].contains(&start.tool.as_str())
+        || !["blender", "mcp-list", "mcp-status", "mcp-call", "upload", "vfx"].contains(&start.tool.as_str())
     {
         return Err(bad("Choose an available tool in a live session"));
     }

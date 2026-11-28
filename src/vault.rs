@@ -35,7 +35,7 @@ impl VaultIndex {
         let mut retained = HashSet::new();
         let mut bytes = 0;
         let mut results = Vec::new();
-        for (root, common) in roots {
+        for (priority, (root, common)) in roots.iter().enumerate() {
             let entries = WalkDir::new(root)
                 .follow_links(false)
                 .max_depth(8)
@@ -121,6 +121,7 @@ impl VaultIndex {
                     .take(12)
                     .collect::<Vec<_>>();
                 results.push((
+                    priority == 0,
                     score,
                     relative,
                     chars(&excerpt, 650),
@@ -129,11 +130,13 @@ impl VaultIndex {
             }
         }
         self.notes.retain(|path, _| retained.contains(path));
-        results.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        results.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
         results
             .into_iter()
             .take(4)
-            .map(|(_, path, excerpt, links)| json!({"path":path,"excerpt":excerpt,"links":links}))
+            .map(|(verified, _, path, excerpt, links)| json!({
+                "path": path, "excerpt": excerpt, "links": links, "verified_project_note": verified
+            }))
             .collect()
     }
 }

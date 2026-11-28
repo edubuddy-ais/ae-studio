@@ -62,10 +62,7 @@ struct Recipe { status:String,cues:Vec<Cue>,handoff:String }
 
 fn recipe(text:&str)->Result<Recipe,String> {
     // Only known provider wrapper lines and an optional whole JSON fence are accepted.
-    let mut s=text.trim();
-    if s.starts_with("Gateway route (reported): ") || s.starts_with("Ae gateway route: ") {
-        s=s.split_once('\n').map(|(_,body)|body.trim()).ok_or("Missing recipe")?;
-    }
+    let mut s=providers::response_body(text);
     if let Some(body)=s.strip_prefix("~~~json\n").or_else(||s.strip_prefix("~~~\n")) {
         s=body.strip_suffix("~~~").ok_or("Invalid JSON fence")?.trim();
     }
@@ -90,11 +87,28 @@ fn recipe(text:&str)->Result<Recipe,String> {
 fn plan_hash(rows:&[Value])->String { hash(&json!(rows).to_string()) }
 fn completed(rows:&[Value])->bool { rows.len()==4 && rows.iter().all(|r|r["status"].as_str()==Some("completed")) }
 
+pub async fn list(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    let db = a.db.lock().map_err(internal)?;
+    let mut statement = db.prepare(
+        "SELECT workflow_id,w.title FROM audiovisual_plans p JOIN workflows w ON w.id=p.workflow_id ORDER BY workflow_id DESC LIMIT 30"
+    ).map_err(internal)?;
+    let rows = statement.query_map([], |r| Ok(json!({
+        "workflow":r.get::<_,i64>(0)?, "title":r.get::<_,String>(1)?
+    }))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+    Ok(Json(json!(rows)))
+}
+
 pub async fn status(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>)->ResultApi<Json<Value>> {
     auth(&a,&h)?;
     let rows={let db=a.db.lock().map_err(internal)?;results(&db,id)?};
-    let ready=!a.mock && completed(&rows) && rows[3]["result"].as_str().is_some_and(|s|recipe(s).is_ok());
-    Ok(Json(json!({"workflow":id,"turns":rows,"ready_for_owner_review":ready,"plan_hash":plan_hash(&rows),"mock":a.mock})))
+    let final_recipe = (!a.mock && completed(&rows))
+        .then(|| rows[3]["result"].as_str().and_then(|s| recipe(s).ok())).flatten();
+    let cues = final_recipe.as_ref().map(|plan| plan.cues.iter().map(|cue| {
+        json!({"kind":cue.kind,"start":cue.start,"duration":cue.duration,"gain":cue.gain})
+    }).collect::<Vec<_>>());
+    Ok(Json(json!({"workflow":id,"turns":rows,"ready_for_owner_review":final_recipe.is_some(),"plan_hash":plan_hash(&rows),"mock":a.mock,
+        "cues":cues,"handoff":final_recipe.as_ref().map(|p| &p.handoff)})))
 }
 
 // Mix original deterministic, bounded local procedural layers. Never execute model-provided code.
@@ -140,7 +154,8 @@ pub async fn render(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(inpu
     let path=dir.join(format!("av-{id}-{}.wav",hex::encode(nonce)));
     let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(internal)?;
     f.write_all(&wave).map_err(internal)?;
-    Ok(Json(json!({"workflow":id,"path":path,"format":"WAV PCM mono 22050 Hz","duration":(wave.len()-44) as f64/(RATE*2) as f64,"cue_count":r.cues.len(),"ai_tokens_for_render":0,"uploaded":false,"plan_hash":input.plan_hash})))
+    let source = format!("sfx/{}", path.file_name().unwrap_or_default().to_string_lossy());
+    Ok(Json(json!({"workflow":id,"path":path,"upload_source":source,"format":"WAV PCM mono 22050 Hz","duration":(wave.len()-44) as f64/(RATE*2) as f64,"cue_count":r.cues.len(),"ai_tokens_for_render":0,"uploaded":false,"plan_hash":input.plan_hash})))
 }
 
 #[cfg(test)]

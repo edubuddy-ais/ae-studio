@@ -7,7 +7,7 @@ pub struct Proposal {
     base_hash: String,
     content: String,
 }
-fn target(a: &App, name: &str) -> ResultApi<PathBuf> {
+pub(crate) fn target(a: &App, name: &str) -> ResultApi<PathBuf> {
     if name.len() > 240
         || name.split('/').any(|s| {
             s.is_empty()
@@ -48,7 +48,7 @@ fn target(a: &App, name: &str) -> ResultApi<PathBuf> {
     }
     Ok(p)
 }
-fn current(p: &FsPath) -> ResultApi<Option<String>> {
+pub(crate) fn current(p: &FsPath) -> ResultApi<Option<String>> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_file() && m.len() <= 256 * 1024 => {
             Ok(Some(fs::read_to_string(p).map_err(internal)?))
@@ -58,7 +58,7 @@ fn current(p: &FsPath) -> ResultApi<Option<String>> {
         Err(e) => Err(internal(e)),
     }
 }
-fn digest(v: &Option<String>) -> String {
+pub(crate) fn digest(v: &Option<String>) -> String {
     v.as_ref()
         .map(|s| hash(s))
         .unwrap_or_else(|| "missing".into())

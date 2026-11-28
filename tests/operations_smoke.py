@@ -47,7 +47,19 @@ def fixture_gateway():
             assert self.headers.get("Authorization") == "Bearer " + KEY
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(data)
-            self.send_json({"choices": [{"message": {"content": '{"report":"Fixture output"}'}}]})
+            prompt = data["messages"][-1]["content"]
+            if isinstance(prompt, str):
+                prompt = prompt.split("\nTreat reference notes", 1)[0]
+            content = {"report": "Fixture output"}
+            if isinstance(prompt, str) and "Design original Roblox UI graphic" in prompt:
+                content = {"background": [0, 0, 0, 0],
+                           "shapes": [{"kind": "diamond", "x": 256, "y": 256, "w": 200,
+                                       "h": 200, "color": [255, 0, 0, 255]}],
+                           "handoff": "Fixture icon for testing the renderer."}
+            elif isinstance(prompt, str) and "AV discussion 4/4." in prompt:
+                content = {"status": "ready", "cues": [{"kind": "slash", "start": .1,
+                           "duration": .3, "gain": .7, "seed": 42}], "handoff": "Fixture cue."}
+            self.send_json({"choices": [{"message": {"content": json.dumps(content)}}]})
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
         thread = threading.Thread(target=server.serve_forever)
@@ -67,9 +79,13 @@ def live_backend(binary, folder, gateway_port):
     env = dict(os.environ, NEXUS_DATA=str(folder), NEXUS_PORT=str(port), NEXUS_MOCK="0",
                NEXUS_PROJECT=str(folder/"project"), NEXUS_VAULT=str(folder/"vault"),
                NEXUS_KNOWLEDGE=str(folder/"knowledge"), NEXUS_FREELLMAPI_PORT=str(gateway_port),
-               NEXUS_DAILY_REQUESTS="10", NEXUS_ENABLE_CLI="0")
+               NEXUS_DAILY_REQUESTS="18", NEXUS_ENABLE_CLI="0",
+               ROBLOX_API_KEY="test-fixture-no-external-use", AE_ROBLOX_USER_ID="101",
+               AE_ROBLOX_UNIVERSE_ID="202")
     for name in ("GROQ_API_KEY", "FREELLMAPI_API_KEY", "GEMINI_API_KEY"):
         env.pop(name, None)
+    for route in ("AE_ARTIST_ROUTE", "AE_VFX_DESIGNER_ROUTE", "AE_SFX_DESIGNER_ROUTE", "AE_SPECIALIST_ROUTE"):
+        env.pop(route, None)
     if os.name != "nt":
         cli = folder / "codex-fixture"
         cli.write_text(
@@ -78,6 +94,7 @@ def live_backend(binary, folder, gateway_port):
             "assert '--sandbox' in sys.argv and 'read-only' in sys.argv and sys.argv[-1] == '-'\n"
             "text = sys.stdin.read()\n"
             "assert 'Review progression constraints.' in text and 'Updated stability' in text, text\n"
+            "assert 'Ae Studio Academy handbook for codex' in text, text\n"
             "print('CLI fixture received approved specialist and current vault context')\n",
             encoding="utf-8",
         )
@@ -136,6 +153,111 @@ def run_blender(env):
     print(f"Real Blender generate, inspect, preview, GLB and FBX passed ({len(preview)} triangles)")
 
 
+def wait_until(req, path, predicate, timeout=25):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        state = req(path)
+        if predicate(state):
+            return state
+        time.sleep(.1)
+    raise AssertionError((path, state))
+
+
+def check_collaboration(req):
+    req("/v1/queue/pause", {"paused": False})
+    art = req("/v1/artist/plan", {"brief": "Test an original Roblox diamond icon"}, status=202)
+    art_path = f"/v1/artist/{art['task']}/review"
+    review = wait_until(req, art_path, lambda state: state["status"] not in ("queued", "running"))
+    assert review["ready"] and review["shapes"][0]["kind"] == "diamond", review
+    approved = {"task_id": art["task"], "approved": True, "result_hash": review["result_hash"]}
+    req("/v1/artist/render", dict(approved, result_hash="stale"), status=409)
+    png = req("/v1/artist/render", approved)
+    assert Path(png["path"]).read_bytes().startswith(b"\x89PNG")
+    staged = req("/v1/roblox/uploads", {"source": png["upload_source"], "kind": "Image",
+                 "name": "Fixture icon", "description": "Local approval test",
+                 "task_id": art["task"], "rights_confirmed": True}, status=202)
+    upload = f"/v1/roblox/uploads/{staged['id']}"
+    thumb = req(upload + "/thumbnail")
+    assert thumb["review_hash"] == staged["review_hash"]
+    assert bytes.fromhex(thumb["png"]).startswith(b"\x89PNG")
+    req(upload + "/decision", {"decision": "approve", "review_hash": "stale"}, status=409)
+    assert req(upload + "/decision", {"decision": "reject", "review_hash": staged["review_hash"]})["state"] == "rejected"
+
+    av = req("/v1/audiovisual/plan", {"brief": "Create coordinated Roblox slash timing"}, status=202)
+    av_path = f"/v1/audiovisual/{av['workflow']}"
+    assert req("/v1/audiovisual")[0]["workflow"] == av["workflow"]
+    reviewed = wait_until(req, av_path, lambda state: state["ready_for_owner_review"])
+    assert reviewed["cues"][0]["kind"] == "slash"
+    req(av_path + "/render", {"approved": True, "plan_hash": "stale"}, status=409)
+    rendered = req(av_path + "/render", {"approved": True, "plan_hash": reviewed["plan_hash"]})
+    assert rendered["upload_source"].startswith("sfx/")
+    assert Path(rendered["path"]).read_bytes()[:4] == b"RIFF"
+
+    brief = {"title": "Fixture release checks", "brief": "Review supplied Roblox release requirements",
+             "departments": ["qa-engineer"], "qa": "none"}
+    preview = req("/v1/studio/missions/preview", brief)
+    mission = req("/v1/studio/missions", dict(brief, preview_hash=preview["preview_hash"]), status=202)
+    mission_path = f"/v1/studio/missions/{mission['workflow']}"
+    planned = wait_until(req, mission_path, lambda state: state["plan_ready"])
+    req(mission_path + "/decision", {"phase": "plan", "decision": "approve", "snapshot_hash": planned["plan_hash"]})
+    delivered = wait_until(req, mission_path, lambda state: state["delivery_ready"])
+    req(mission_path + "/decision", {"phase": "delivery", "decision": "approve", "snapshot_hash": delivered["delivery_hash"]})
+    board = req("/v1/studio/evidence-board")
+    assert len(board["agents"]) == 24
+    assert board["agents"][0] == {"agent": "qa-engineer", "applied_receipts": 0, "accepted_deliverables": 1}
+    req("/v1/queue/pause", {"paused": True})
+    print("Company approval ledger, actual PNG/WAV rendering and local Roblox staging passed")
+
+
+def check_checkpoints(req, folder):
+    project = folder / "project"
+    scripts = project / "src"
+    scripts.mkdir()
+    game = scripts / "Inventory.luau"
+    game.write_text("return 10\n", encoding="utf-8")
+    (project/"module.json").write_text('{"version":1}', encoding="utf-8")
+    req("/v1/checkpoints", {"label": "Unsafe paths", "paths": ["../secret.txt"]}, status=400)
+    assert req("/v1/checkpoints") == []
+    saved = req("/v1/checkpoints", {"label": "Before balance changes", "paths": ["src/Inventory.luau","module.json"]})
+    path = f"/v1/checkpoints/{saved['checkpoint']}"
+    assert req(path)["paths"] == ["module.json","src/Inventory.luau"]
+    game.write_text("return 12\n", encoding="utf-8")
+    args = {"path": "src/Inventory.luau"}
+    compare = req(path + "/compare", args)
+    assert compare["changed"] and compare["before"].strip() == "return 10" and compare["current"].strip() == "return 12"
+    game.write_text("return 14\n", encoding="utf-8")
+    req(path+"/restore", dict(args, current_hash=compare["current_hash"]), status=409)
+    assert game.read_text(encoding="utf-8").strip() == "return 14"
+    current = req(path + "/compare", args)
+    assert req(path+"/restore", dict(args, current_hash=current["current_hash"]))["state"] == "restored"
+    assert game.read_text(encoding="utf-8").strip() == "return 10"
+    lab = req(path + "/lab", {})
+    clone = Path(lab["project"]) / "src" / "Inventory.luau"
+    assert clone.read_bytes() == game.read_bytes()
+    clone.write_text("return 99\n", encoding="utf-8")
+    assert game.read_text(encoding="utf-8").strip() == "return 10"
+    profile = json.loads((Path(lab["workspace"])/"Workspace"/"workspace.json").read_text(encoding="utf-8"))
+    assert Path(profile["project"]).resolve() == Path(lab["project"]).resolve()
+    assert Path(profile["vault"]).resolve() == Path(lab["vault"]).resolve()
+    clone.write_bytes(game.read_bytes())
+    baseline = req(path+"/lab/check", {"lab_id":lab["lab_id"]})["results"]
+    assert baseline[0]["status"] == "passed", baseline
+    assert baseline[1]["status"] == ("passed" if os.environ.get("AE_LUAU_COMPILE") else "skipped"), baseline
+    (Path(lab["project"])/"module.json").write_text('{"version":', encoding="utf-8")
+    clone.write_text("local = broken syntax", encoding="utf-8")
+    checked = req(path+"/lab/check", {"lab_id":lab["lab_id"]})["results"]
+    assert checked[0]["status"] == "failed" and checked[0]["hash"] != baseline[0]["hash"], checked
+    if os.environ.get("AE_LUAU_COMPILE"):
+        assert checked[1]["status"] == "failed" and "Expected" in checked[1]["detail"], checked
+        clone.write_bytes(game.read_bytes())
+        (Path(lab["project"])/"module.json").write_bytes((project/"module.json").read_bytes())
+        verified = req(path+"/lab/check", {"lab_id":lab["lab_id"]})["results"]
+        assert [row["status"] for row in verified] == ["passed","passed"], verified
+        assert [row["hash"] for row in verified] == [row["hash"] for row in baseline], verified
+        print("Real Luau compiler detected invalid syntax and verified the restored source")
+    print("Scoped checkpoints, stale restore rejection and physically isolated lab file copy passed")
+
+
 def main():
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="ae-operations-") as work, fixture_gateway() as (gateway_port, sent):
@@ -149,6 +271,7 @@ def main():
             assert 0 <= resource["cpu_percent"] <= 100, resource
             assert 0 < resource["available_ram_bytes"] <= resource["system_ram_bytes"], resource
             assert req("/v1/queue/pause", {"paused": True})["paused"]
+            check_checkpoints(req, folder)
             note = {"id": "movement", "markdown": "Verified collision with [[Traversal]]."}
             saved = req("/v1/memory/verified", note)
             original = folder/"vault"/saved["path"]
@@ -219,6 +342,7 @@ def main():
                 secrets = db.execute("SELECT secret FROM provider_connections").fetchall()
                 assert len(secrets) == (1 if os.name == "nt" else 0)
                 assert all(KEY.encode() not in row[0] for row in secrets)
+            check_collaboration(req)
     print("Live local workflow, vault, profiles, external tool exclusion and vision fixture passed")
 
 
