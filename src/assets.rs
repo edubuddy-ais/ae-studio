@@ -108,6 +108,7 @@ pub async fn propose(
     if !AGENTS.iter().any(|(id, role, _)| *id == agent.as_str() && *role == "lead") {
         return Err(bad("Testers cannot propose file writes"));
     }
+    studio_company::allow_proposal(&db, p.task_id)?;
     db.execute(
         "INSERT INTO proposals(task_id,path,base_hash,content) VALUES(?1,?2,?3,?4)",
         params![p.task_id, p.path, p.base_hash, p.content],

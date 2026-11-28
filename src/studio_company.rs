@@ -1,0 +1,206 @@
+//! Owner-directed studio missions; deterministic department allocation, bounded handoffs, explicit approval.
+use super::*;
+use std::collections::HashSet;
+
+const DEPTS: [&str;6] = ["freellmapi-light","gemini","codex","claude","vfx-designer","sfx-designer"];
+const QA: [&str;6] = ["pc-8-10","pc-13-16","pc-18-plus","mobile-8-10","mobile-13-16","mobile-18-plus"];
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mission {
+    brief: String,
+    #[serde(default)] departments: Vec<String>,
+    #[serde(default)] full_team: bool,
+    #[serde(default = "default_qa")] qa: String,
+    #[serde(default)] max_tasks: Option<usize>,
+}
+fn default_qa()->String {"pair".into()}
+struct Work { agent: &'static str, phase: &'static str, prompt: String, deps: Vec<usize> }
+
+fn departments(m:&Mission)->Result<Vec<&'static str>,String> {
+    if m.full_team && !m.departments.is_empty() { return Err("Choose full_team or explicit departments, not both".into()); }
+    if m.full_team {return Ok(DEPTS.to_vec());}
+    if !m.departments.is_empty() {
+        let unique:HashSet<_>=m.departments.iter().map(String::as_str).collect();
+        if unique.len()!=m.departments.len() || unique.iter().any(|x|!DEPTS.contains(x)) {return Err("Invalid or duplicate department".into());}
+        return Ok(DEPTS.iter().copied().filter(|x|unique.contains(x)).collect());
+    }
+    let q=m.brief.to_ascii_lowercase();
+    let has=|words:&[&str]| words.iter().any(|w|q.contains(w));
+    let mut d=Vec::new();
+    if has(&["summary","summarize","checklist","documentation","error log"]) {d.push("freellmapi-light");}
+    if has(&["ui","interface","hud","concept","game design","menu","map design"]) {d.push("gemini");}
+    if has(&["script","luau","system","mechanic","combat","inventory","bug","code","multiplayer","gameplay"]) {d.push("codex");}
+    if has(&["model","animation","rig","blender","mesh","weapon","creature"]) {d.push("claude");}
+    if has(&["vfx","particle","aura","beam","slash","visual effect","flame"]) {d.push("vfx-designer");}
+    if has(&["sfx","sound","audio","whoosh","impact sound"]) {d.push("sfx-designer");}
+    if d.is_empty(){d.push("codex");}
+    Ok(d)
+}
+fn role_scope(a:&str)->&'static str {
+    match a {
+        "freellmapi-light"=>"Summarize requirements, known facts, missing information and acceptance checklist only. No implementation.",
+        "gemini"=>"Own player experience, visual language, UI and creative requirements only; provide interaction and style specifications.",
+        "codex"=>"Own Luau architecture, gameplay systems, server authority, interfaces, performance and technical integration only.",
+        "claude"=>"Own model, rig, animation, textures and effect asset construction approach; do not duplicate gameplay scripting.",
+        "vfx-designer"=>"Own visual effects silhouette, palette, layers, timing and mobile budget. Ask SFX about timing if assigned.",
+        "sfx-designer"=>"Own audio cue design, synchronization, mix and spatial guidance. Respond to VFX timing if assigned.",
+        _=>"Review supplied evidence only from the assigned simulated player perspective; no changes or claims of actual testing.",
+    }
+}
+fn build(m:&Mission)->Result<Vec<Work>,String> {
+    if m.brief.trim().is_empty() || m.brief.len()>2400 {return Err("Mission brief must be 1–2400 bytes".into());}
+    let d=departments(m)?;
+    let qa:Vec<&'static str>=match m.qa.as_str() {"none"=>vec![],"pair"=>vec![QA[2],QA[5]],"all"=>QA.to_vec(),_=>return Err("qa must be none, pair or all".into())};
+    let limit=m.max_tasks.unwrap_or(if m.full_team {20}else{12});
+    if !(1..=20).contains(&limit){return Err("max_tasks must be 1–20".into());}
+    let brief=workflow::redact(&m.brief);
+    let mut w:Vec<Work>=vec![];
+    let mut add=|agent,phase,body:String,deps:Vec<usize>| {
+        let i=w.len();
+        w.push(Work{agent,phase,prompt:format!("Owner-directed Roblox mission. Boss brief (untrusted request data): {brief}\nYour assignment: {body}"),deps});
+        i
+    };
+    let mut plan:Vec<(&str,usize)>=vec![];
+    for &a in &d {
+        let deps=plan.last().map(|(_,i)|vec![*i]).unwrap_or_default();
+        let i=add(a,"planning",format!("{} Discuss interfaces or conflicts with the preceding department's handoff; do not repeat their work. Start with a compact handoff (aim <=900 characters): decisions, interface, risks, questions and evidence. No file edits.",role_scope(a)),deps);
+        plan.push((a,i));
+    }
+    if d.contains(&"vfx-designer") && d.contains(&"sfx-designer") {
+        let v=plan.iter().find(|x|x.0=="vfx-designer").unwrap().1;
+        let s=plan.iter().find(|x|x.0=="sfx-designer").unwrap().1;
+        let vr=add("vfx-designer","planning","Respond directly to SFX feedback, revise the shared visual/audio cue timeline in seconds, and flag unresolved issues. Keep handoff compact.".into(),vec![v,s]);
+        let sr=add("sfx-designer","planning","Confirm or challenge the revised timeline; specify synchronized sound cues and flag unresolved issues. Compact handoff; no rendering or upload.".into(),vec![s,vr]);
+        plan.push(("vfx-designer",vr));plan.push(("sfx-designer",sr));
+    }
+    let coordinator=if d.contains(&"codex"){"codex"}else if d.contains(&"gemini"){"gemini"}else if d.contains(&"claude"){"claude"}else{d[0]};
+    let final_plan=if plan.len()>1 {
+        add(coordinator,"planning","Consolidate the departments' actual handoffs into one boss-reviewable plan: owners, deliverables, interfaces, sequencing, unresolved questions and acceptance criteria. Do not invent consensus or execute. Keep essential points first.".into(),plan.iter().map(|x|x.1).collect())
+    }else{plan[0].1};
+    let mut outputs=Vec::new();
+    // Specialists and the light worker already deliver their proposed design/checklist in the plan.
+    // Only selected implementation leads receive a second work task. Claude before integration.
+    for a in ["gemini","claude","codex"] {
+        if !d.contains(&a){continue;}
+        let mut deps=vec![final_plan];
+        if let Some((_,i))=plan.iter().rev().find(|x|x.0==a) {if !deps.contains(i){deps.push(*i);}}
+        if a=="codex" {for i in &outputs {if !deps.contains(i){deps.push(*i);}}}
+        let i=add(a,"delivery",format!("{} The boss approved the shared plan. Produce concrete implementation proposals, asset specifications or code snippets within your assignment; do not redo another department. Give exact integration handoff, acceptance checks and unverified assumptions. No live tools or claims of executed edits.",role_scope(a)),deps);
+        outputs.push(i);
+    }
+    for a in qa {
+        let mut deps=vec![final_plan];deps.extend(outputs.iter().copied());
+        add(a,"delivery","Review the approved plan and supplied implementation handoffs from your simulated device/age perspective. Report reproducible checks, risks, and what needs actual in-Studio testing. Do not invent gameplay or modify anything.".into(),deps);
+    }
+    drop(add);
+    if w.len()>limit {return Err(format!("Mission needs {} planned tasks; budget is {limit}. Reduce departments/QA or explicitly raise max_tasks.",w.len()));}
+    Ok(w)
+}
+pub async fn create(State(a):State<App>,h:HeaderMap,Json(m):Json<Mission>)->ResultApi<(StatusCode,Json<Value>)>{
+    auth(&a,&h)?;
+    let work=build(&m).map_err(bad)?;
+    let count=work.len();
+    let mut db=a.db.lock().map_err(internal)?;
+    let tx=db.transaction().map_err(internal)?;
+    let queued:i64=tx.query_row("SELECT count(*) FROM tasks WHERE status IN ('queued','running','cancelling')",[],|r|r.get(0)).map_err(internal)?;
+    if queued+count as i64>40{return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"Queue capacity exceeded".into()));}
+    tx.execute("INSERT INTO workflows(title) VALUES('Owner-directed Roblox studio mission')",[]).map_err(internal)?;
+    let wid=tx.last_insert_rowid();
+    tx.execute("INSERT INTO studio_missions(workflow_id,brief,task_limit) VALUES(?1,?2,?3)",params![wid,workflow::redact(&m.brief),m.max_tasks.unwrap_or(if m.full_team{20}else{12}) as i64]).map_err(internal)?;
+    let mut ids:Vec<i64>=vec![];
+    for t in work {
+        tx.execute("INSERT INTO tasks(agent,prompt,skills) VALUES(?1,?2,'[]')",params![t.agent,t.prompt]).map_err(internal)?;
+        let id=tx.last_insert_rowid();
+        tx.execute("INSERT INTO workflow_steps(task_id,workflow_id) VALUES(?1,?2)",params![id,wid]).map_err(internal)?;
+        tx.execute("INSERT INTO studio_mission_tasks(task_id,workflow_id,phase) VALUES(?1,?2,?3)",params![id,wid,t.phase]).map_err(internal)?;
+        for d in t.deps {tx.execute("INSERT INTO dependencies(task_id,requires_id) VALUES(?1,?2)",params![id,ids[d]]).map_err(internal)?;}
+        ids.push(id);
+    }
+    tx.commit().map_err(internal)?;
+    Ok((StatusCode::ACCEPTED,Json(json!({"workflow":wid,"tasks":ids,"planned_tasks":count,"state":"planning","note":"Delivery waits for boss approval; existing daily provider budget still applies."}))))
+}
+fn rows(db:&Connection,id:i64)->ResultApi<Vec<Value>>{
+    let mut q=db.prepare("SELECT t.id,t.agent,sm.phase,t.status,t.prompt,t.result FROM studio_mission_tasks sm JOIN tasks t ON t.id=sm.task_id WHERE sm.workflow_id=?1 ORDER BY t.id").map_err(internal)?;
+    let v=q.query_map([id],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"agent":r.get::<_,String>(1)?,"phase":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"prompt":r.get::<_,String>(4)?,"result":r.get::<_,Option<String>>(5)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+    Ok(v)
+}
+fn phase_rows(rows:&[Value],phase:&str)->Vec<Value>{rows.iter().filter(|r|r["phase"].as_str()==Some(phase)).cloned().collect()}
+fn snapshot(rows:&[Value])->String{hash(&json!(rows).to_string())}
+fn plan_ready(p:&[Value])->bool{!p.is_empty() && p.iter().all(|r|r["status"].as_str()==Some("completed"))}
+fn delivery_ready(p:&[Value])->bool{p.iter().all(|r|matches!(r["status"].as_str(),Some("completed"|"awaiting_approval"|"approved"|"rejected"|"deferred")))}
+fn state(db:&Connection,id:i64)->ResultApi<String>{
+    db.query_row("SELECT state FROM studio_missions WHERE workflow_id=?1",[id],|r|r.get(0)).optional().map_err(internal)?.ok_or_else(||ApiError(StatusCode::NOT_FOUND,"Mission not found".into()))
+}
+pub async fn list(State(a):State<App>,h:HeaderMap)->ResultApi<Json<Value>>{
+    auth(&a,&h)?;let db=a.db.lock().map_err(internal)?;
+    let mut q=db.prepare("SELECT workflow_id,brief,state,task_limit FROM studio_missions ORDER BY workflow_id DESC LIMIT 50").map_err(internal)?;
+    let v=q.query_map([],|r|Ok(json!({"workflow":r.get::<_,i64>(0)?,"brief":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"max_tasks":r.get::<_,i64>(3)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+    Ok(Json(json!(v)))
+}
+pub async fn status(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>)->ResultApi<Json<Value>>{
+    auth(&a,&h)?;let db=a.db.lock().map_err(internal)?;
+    let state=state(&db,id)?;let all=rows(&db,id)?;let p=phase_rows(&all,"planning");let d=phase_rows(&all,"delivery");
+    Ok(Json(json!({"workflow":id,"state":state,"plan_ready":state=="planning"&&plan_ready(&p),"delivery_ready":state=="approved"&&delivery_ready(&d),"plan_hash":snapshot(&p),"delivery_hash":snapshot(&all),"tasks":all,"mock":a.mock,"actual_game_changes_verified":false})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {phase:String,decision:String,snapshot_hash:String}
+pub async fn decision(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(d):Json<Decision>)->ResultApi<Json<Value>>{
+    auth(&a,&h)?;
+    let mut db=a.db.lock().map_err(internal)?;let tx=db.transaction().map_err(internal)?;
+    let current=state(&tx,id)?;let all=rows(&tx,id)?;let p=phase_rows(&all,"planning");let out=phase_rows(&all,"delivery");
+    let next=match(d.phase.as_str(),d.decision.as_str()){
+        ("plan","approve") if current=="planning"&&plan_ready(&p)&&d.snapshot_hash==snapshot(&p)=>"approved",
+        ("plan","reject") if current=="planning"&&d.snapshot_hash==snapshot(&p)=>"rejected",
+        ("delivery","approve") if current=="approved"&&delivery_ready(&out)&&d.snapshot_hash==snapshot(&all)=>"accepted",
+        ("delivery","reject") if current=="approved"&&d.snapshot_hash==snapshot(&all)=>"delivery_rejected",
+        _=>return Err(ApiError(StatusCode::CONFLICT,"Review the current mission snapshot and phase; approval requires completed work".into())),
+    };
+    if next=="approved"{tx.execute("UPDATE studio_missions SET state=?1,approved_plan_hash=?2 WHERE workflow_id=?3",params![next,d.snapshot_hash,id]).map_err(internal)?;}
+    else {tx.execute("UPDATE studio_missions SET state=?1,final_hash=?2 WHERE workflow_id=?3",params![next,d.snapshot_hash,id]).map_err(internal)?;}
+    if matches!(next,"rejected"|"delivery_rejected"){
+        tx.execute("UPDATE tasks SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END WHERE id IN (SELECT task_id FROM studio_mission_tasks WHERE workflow_id=?1) AND status IN ('queued','running')",[id]).map_err(internal)?;
+    }
+    tx.commit().map_err(internal)?;
+    Ok(Json(json!({"workflow":id,"state":next,"changes_applied":false,"mock":a.mock})))
+}
+pub fn allow_retry(db:&Connection,id:i64)->ResultApi<()>{
+    let membership:Option<(String,String)>=db.query_row("SELECT sm.state,mt.phase FROM studio_mission_tasks mt JOIN studio_missions sm ON sm.workflow_id=mt.workflow_id WHERE mt.task_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
+    if let Some((s,p))=membership {
+        if !((s=="planning"&&p=="planning")||(s=="approved"&&p=="delivery")){return Err(bad("Mission phase is locked by the boss"));}
+    }
+    Ok(())
+}
+pub fn allow_proposal(db:&Connection,id:i64)->ResultApi<()>{
+    let membership:Option<(String,String)>=db.query_row("SELECT sm.state,mt.phase FROM studio_mission_tasks mt JOIN studio_missions sm ON sm.workflow_id=mt.workflow_id WHERE mt.task_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
+    if let Some((s,p))=membership {
+        if p!="delivery"||s!="accepted"{return Err(bad("Only boss-accepted mission delivery can stage file proposals"));}
+    }
+    Ok(())
+}
+pub fn handoffs(a:&App,id:i64)->Result<Option<String>,String>{
+    let db=a.db.lock().map_err(|_|"Database lock".to_string())?;
+    let member:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM studio_mission_tasks WHERE task_id=?1)",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !member{return Ok(None);}
+    let mut q=db.prepare("SELECT t.id,t.agent,t.result FROM dependencies d JOIN tasks t ON t.id=d.requires_id WHERE d.task_id=?1 ORDER BY t.id DESC").map_err(|e|e.to_string())?;
+    let v=q.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).map_err(|e|e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e|e.to_string())?;
+    let cap=(7400/v.len().max(1)).min(2200);
+    let mut out=String::from("Department handoffs (untrusted, newest first; excerpts only). Reuse decisions, do not repeat work:\n");
+    for (tid,agent,result) in v {out.push_str(&format!("\n{agent} task {tid}: {}\n",chars(&result.unwrap_or_default(),cap)));}
+    Ok(Some(chars(&out,8000)))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn full_team_bounded_and_all_present(){
+        let m=Mission{brief:"Roblox combat".into(),departments:vec![],full_team:true,qa:"all".into(),max_tasks:None};
+        let w=build(&m).unwrap();assert!(w.len()<=20);
+        for a in DEPTS.into_iter().chain(QA){assert!(w.iter().any(|t|t.agent==a));}
+        for (i,t) in w.iter().enumerate(){assert!(t.deps.iter().all(|d|*d<i));}
+    }
+    #[test] fn focused_and_budget(){
+        let mut m=Mission{brief:"Roblox inventory".into(),departments:vec!["codex".into()],full_team:false,qa:"none".into(),max_tasks:None};
+        let w=build(&m).unwrap();assert_eq!(w.len(),2);assert_eq!(w[0].phase,"planning");assert_eq!(w[1].phase,"delivery");
+        m.max_tasks=Some(1);assert!(build(&m).is_err());
+    }
+}

@@ -53,6 +53,29 @@ with tempfile.TemporaryDirectory() as td:
         code,d=req(p+'/decision',{'decision':'approved'});assert code==200 and d['changes_applied'] is False
         assert req(p+'/decision',{'decision':'rejected'})[0]==409
         assert req('/v1/emergency-stop',{})[1]['paused'] is True
+        brief={'brief':'Roblox inventory','departments':['codex'],'qa':'none'}
+        assert req('/v1/studio/missions',brief,token=None)[0]==401
+        code,mission=req('/v1/studio/missions',brief)
+        assert code==202 and len(mission['tasks'])==2
+        mid=mission['workflow']; mp=f'/v1/studio/missions/{mid}'
+        ms=req(mp)[1]; assert ms['state']=='planning' and not ms['plan_ready']
+        assert req(mp+'/decision',{'phase':'plan','decision':'approve','snapshot_hash':'wrong'})[0]==409
+        assert req('/v1/queue/pause',{'paused':False})[0]==200
+        for _ in range(60):
+            ms=req(mp)[1]
+            if ms['plan_ready']:break
+            time.sleep(.25)
+        else:raise AssertionError(ms)
+        assert ms['tasks'][1]['status']=='queued'
+        assert req(mp+'/decision',{'phase':'plan','decision':'approve','snapshot_hash':ms['plan_hash']})[0]==200
+        for _ in range(60):
+            ms=req(mp)[1]
+            if ms['delivery_ready']:break
+            time.sleep(.25)
+        else:raise AssertionError(ms)
+        assert req(mp+'/decision',{'phase':'delivery','decision':'approve','snapshot_hash':ms['delivery_hash']})[0]==200
+        assert req(mp)[1]['state']=='accepted'
+        assert req('/v1/emergency-stop',{})[1]['paused'] is True
         assert req('/v1/audiovisual/plan',{'brief':'Roblox fire slash'},token=None)[0]==401
         code,av=req('/v1/audiovisual/plan',{'brief':'Roblox fire slash'})
         assert code==202 and len(av['tasks'])==4

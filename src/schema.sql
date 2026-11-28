@@ -7,3 +7,6 @@ CREATE TABLE IF NOT EXISTS memory_events(id INTEGER PRIMARY KEY,task_id INTEGER 
 CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),path TEXT NOT NULL,base_hash TEXT NOT NULL,content TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',old_content TEXT,applied_hash TEXT);
 
 CREATE TABLE IF NOT EXISTS audiovisual_plans(workflow_id INTEGER PRIMARY KEY REFERENCES workflows(id),vfx_draft INTEGER NOT NULL REFERENCES tasks(id),sfx_reply INTEGER NOT NULL REFERENCES tasks(id),vfx_revision INTEGER NOT NULL REFERENCES tasks(id),sfx_final INTEGER NOT NULL REFERENCES tasks(id));
+
+CREATE TABLE IF NOT EXISTS studio_missions(workflow_id INTEGER PRIMARY KEY REFERENCES workflows(id),brief TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'planning',task_limit INTEGER NOT NULL,approved_plan_hash TEXT,final_hash TEXT);
+CREATE TABLE IF NOT EXISTS studio_mission_tasks(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),workflow_id INTEGER NOT NULL REFERENCES studio_missions(workflow_id),phase TEXT NOT NULL CHECK(phase IN ('planning','delivery')));

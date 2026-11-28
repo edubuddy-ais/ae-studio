@@ -244,7 +244,10 @@ pub fn retrieve(a: &App, id: i64, t: &NewTask) -> Result<String, String> {
         }
         note
     }));
-    let prior = prior_context(a, id)?;
+    let prior = match studio_company::handoffs(a,id)? {
+        Some(s) => s,
+        None => prior_context(a,id)?,
+    };
     let db = a.db.lock().map_err(|_| "Database lock".to_string())?;
     db.execute(
         "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'retrieve',?2)",
