@@ -96,6 +96,7 @@ pub async fn review(a: &App, prompt: &str) -> Result<String,String> {
         let Some((key,model)) = p.config() else { continue; };
         if cooling(p) { continue; }
         // Count every actual upstream attempt, including rate-limit responses.
+        if !usage_policy::eligible(a,p.name())? {continue;}
         budget(a,p.name())?;
         attempted = true;
         let mut r = request(&client,p,&key,&model,prompt).send().await

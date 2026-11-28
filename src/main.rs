@@ -5,6 +5,7 @@ mod studio_company;
 mod research;
 mod artist;
 mod roblox_upload;
+mod usage_policy;
 mod core_knowledge;
 mod extension;
 mod providers;
@@ -398,27 +399,7 @@ fn context(a: &App, t: &NewTask, notes: &[Value]) -> String {
     chars(&out, 34_000)
 }
 fn budget(a: &App, provider: &str) -> Result<(), String> {
-    let max = env::var("NEXUS_DAILY_REQUESTS")
-        .ok()
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(20)
-        .clamp(1, 200);
-    let db = a.db.lock().map_err(|_| "Database lock failed")?;
-    let day: String = db
-        .query_row("SELECT date('now')", [], |r| r.get(0))
-        .map_err(|_| "Database failed")?;
-    let used: i64 = db
-        .query_row(
-            "SELECT coalesce(sum(requests),0) FROM usage WHERE day=?1",
-            [&day],
-            |r| r.get(0),
-        )
-        .map_err(|_| "Database failed")?;
-    if used >= max {
-        return Err("Daily NEXUS request cap reached".into());
-    }
-    db.execute("INSERT INTO usage(day,provider,requests) VALUES(?1,?2,1) ON CONFLICT(day,provider) DO UPDATE SET requests=requests+1",params![day,provider]).map_err(|_|"Database failed")?;
-    Ok(())
+    usage_policy::reserve(a,provider,true)
 }
 // Local gateway only. Explicit acknowledgement is not proof of upstream pricing.
 fn free_config() -> Result<(String, String, String), String> {
@@ -624,6 +605,7 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
     if env::var("NEXUS_ENABLE_CLI").ok().as_deref() != Some("1") {
         return Err("CLI execution disabled; configure and enable explicitly".into());
     }
+    let lead=usage_policy::lead(a,&t.agent)?;
     budget(a, &t.agent)?;
     let mut c = if t.agent == "claude" {
         let mut c = Command::new(env::var("NEXUS_CLAUDE_EXE").unwrap_or_else(|_| "claude".into()));
@@ -638,9 +620,10 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
             r#"{"mcpServers":{}}"#,
             "--max-turns",
             "1",
-            "--",
-            &prompt,
         ]);
+        if !lead.model.is_empty(){c.args(["--model",lead.model.as_str()]);}
+        if lead.effort!="default"{c.args(["--effort",lead.effort.as_str()]);}
+        c.args(["--", &prompt]);
         c
     } else {
         let mut c = Command::new(env::var("NEXUS_CODEX_EXE").unwrap_or_else(|_| "codex".into()));
@@ -649,9 +632,10 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
             "--sandbox",
             "read-only",
             "--skip-git-repo-check",
-            "--",
-            &prompt,
         ]);
+        if !lead.model.is_empty(){c.args(["--model",lead.model.as_str()]);}
+        if lead.effort!="default"{c.args(["-c",&format!("model_reasoning_effort=\"{}\"",lead.effort)]);}
+        c.args(["--",&prompt]);
         c
     };
     c.current_dir(&a.project)
@@ -859,6 +843,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/agents", get(agents))
+        .route("/v1/settings/ai", get(usage_policy::status).post(usage_policy::save))
         .route("/v1/artist/plan", post(artist::plan))
         .route("/v1/artist/render", post(artist::render))
         .route("/v1/roblox/status", get(roblox_upload::status))

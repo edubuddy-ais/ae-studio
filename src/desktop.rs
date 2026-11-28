@@ -145,6 +145,7 @@ struct Studio {
     provider_key: String,
     provider_choice: String,
     provider_check_pending: bool,
+    ai_settings_draft: Option<Value>,
     file: String,
     edit: String,
     base_hash: String,
@@ -228,6 +229,7 @@ impl Studio {
             provider_key: String::new(),
             provider_choice: "auto".into(),
             provider_check_pending: false,
+            ai_settings_draft: None,
             file: String::new(),
             edit: String::new(),
             base_hash: String::new(),
@@ -283,6 +285,7 @@ impl Studio {
                 self.send("workflows", "/v1/workflows", None);
                 self.send("proposals", "/v1/proposals", None)
             }
+            7 => self.send("ai_settings", "/v1/settings/ai", None),
             5 => {
                 self.send("memory_events", "/v1/memory/events", None);
                 self.send("skills", "/v1/skills", None)
@@ -326,6 +329,10 @@ impl Studio {
                         if self.pending == 0 {
                             self.refresh();
                         }
+                    } else if r.tag == "ai_settings_saved" {
+                        self.ai_settings_draft = None;
+                        self.cache.insert("ai_settings".into(), v);
+                        self.notice = "AI models and request budgets saved".into();
                     } else if r.tag == "file" {
                         self.edit = txt(&v, "content");
                         self.base_hash = txt(&v, "base_hash");

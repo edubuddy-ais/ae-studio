@@ -157,6 +157,7 @@ pub async fn check(
         .or_else(|| env::var(provider.variable()).ok())
         .filter(|key| (12..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or_else(|| bad("No valid API key for this provider"))?;
+    usage_policy::reserve(&a,provider.name(),false).map_err(bad)?;
     let mut response = provider
         .request(&a.client, &key)?
         .timeout(Duration::from_secs(12))

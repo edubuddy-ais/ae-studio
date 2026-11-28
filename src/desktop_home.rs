@@ -687,6 +687,7 @@ impl Studio {
             "Settings",
             "Manage provider connections and your local workspace",
         );
+        self.ai_model_settings(ui);
         let width = ui.available_width();
         if width >= 760.0 {
             let left = (width * 0.59).max(425.0);
@@ -698,6 +699,59 @@ impl Studio {
             self.settings_connections(ui);
             self.settings_workspace(ui);
         }
+    }
+
+    fn ai_model_settings(&mut self, ui: &mut Ui) {
+        let actual=self.data("ai_settings");
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Settings, "AI models and usage budgets");
+            if actual["policy"].is_null() {
+                if ui.button("Load AI settings").clicked(){self.send("ai_settings","/v1/settings/ai",None);}
+                return;
+            }
+            let draft=self.ai_settings_draft.get_or_insert_with(||actual["policy"].clone());
+            for (id,name,efforts) in [
+                ("claude","Claude Code", &["default","low","medium","high","max"][..]),
+                ("codex","Codex", &["default","minimal","low","medium","high","xhigh"][..]),
+            ] {
+                ui.separator();ui.label(skin::heading(name,14.0));
+                let mut model=draft[id]["model"].as_str().unwrap_or("").to_owned();
+                ui.horizontal(|ui|{
+                    ui.label("Model ID");
+                    ui.add(egui::TextEdit::singleline(&mut model).hint_text("CLI default (blank)"));
+                });
+                if id=="claude" {
+                    ui.horizontal(|ui|{for alias in ["sonnet","opus","haiku"]{if ui.button(alias).clicked(){model=alias.into();}}});
+                }
+                draft[id]["model"]=json!(model);
+                let mut effort=draft[id]["effort"].as_str().unwrap_or("default").to_owned();
+                egui::ComboBox::from_id_salt(format!("effort-{id}")).selected_text(&effort).show_ui(ui,|ui|{
+                    for e in efforts {ui.selectable_value(&mut effort,(*e).to_owned(),*e);}
+                });
+                draft[id]["effort"]=json!(effort);
+            }
+            ui.label(skin::subtle("Model access and supported thinking levels depend on the installed CLI and account. Blank/default preserves CLI settings."));
+            ui.separator();
+            let mut global=draft["global_daily"].as_i64().unwrap_or(20);
+            ui.horizontal(|ui|{ui.label("Total inference attempts/day");ui.add(egui::DragValue::new(&mut global).range(0..=2000));});
+            draft["global_daily"]=json!(global);
+            ui.label(skin::subtle("Local request caps, not provider quota or token estimates. Zero disables new requests."));
+            egui::Grid::new("ai-budget-grid").striped(true).show(ui,|ui|{
+                ui.label("Provider");ui.label("Daily cap");ui.label("Monthly cap");ui.label("Today / month");ui.end_row();
+                for (id,name) in [("claude","Claude"),("codex","Codex"),("gemini","Gemini"),("groq","Groq"),("openrouter","OpenRouter"),("freellmapi","FreeLLMAPI"),("tavily","Tavily"),("roblox","Roblox")] {
+                    let mut daily=draft["caps"][id]["daily"].as_i64().unwrap_or(0);
+                    let mut monthly=draft["caps"][id]["monthly"].as_i64().unwrap_or(0);
+                    ui.label(name);ui.add(egui::DragValue::new(&mut daily).range(0..=2000));ui.add(egui::DragValue::new(&mut monthly).range(0..=60000));
+                    ui.label(format!("{} / {}",actual["used"][id]["daily"].as_i64().unwrap_or(0),actual["used"][id]["monthly"].as_i64().unwrap_or(0)));ui.end_row();
+                    draft["caps"][id]=json!({"daily":daily,"monthly":monthly});
+                }
+            });
+            let save=ui.button("Save models and limits").clicked();
+            let reset=ui.button("Reload saved settings").clicked();
+            let body=draft.clone();
+            if save{self.send("ai_settings_saved","/v1/settings/ai",Some(body));}
+            if reset{self.ai_settings_draft=None;self.send("ai_settings","/v1/settings/ai",None);}
+        });
     }
 
     fn settings_connections(&mut self, ui: &mut Ui) {

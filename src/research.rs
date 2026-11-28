@@ -2,8 +2,6 @@
 use super::*;
 use std::collections::HashSet;
 const MAX_BODY:usize=1024*1024;
-const SEARCH_DAILY:i64=10;
-const SEARCH_MONTHLY:i64=250;
 fn key()->Result<String,String>{
     if env::var("AE_TAVILY_FREE_ONLY_CONFIRMED").ok().as_deref()!=Some("1"){return Err("Confirm Tavily free plan with pay-as-you-go disabled".into());}
     env::var("TAVILY_API_KEY").ok().filter(|k|k.starts_with("tvly-")&&(12..=512).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_graphic())).ok_or("Tavily API key not configured".into())
@@ -45,7 +43,8 @@ fn reserve(a:&App,q:&str)->Result<Option<Value>,String>{
     if let Some(c)=cached{return serde_json::from_str(&c).map(Some).map_err(|_|"Invalid research cache".into());}
     let daily:i64=tx.query_row("SELECT COALESCE(SUM(requests),0) FROM research_usage WHERE day=date('now')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     let monthly:i64=tx.query_row("SELECT COALESCE(SUM(requests),0) FROM research_usage WHERE day>=date('now','start of month')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
-    if daily>=SEARCH_DAILY||monthly>=SEARCH_MONTHLY{return Err("Local search request budget exhausted".into());}
+    let cap=usage_policy::caps(&tx,"tavily")?;
+    if daily>=cap.daily||monthly>=cap.monthly{return Err("Local search request budget exhausted".into());}
     tx.execute("INSERT INTO research_usage(day,requests) VALUES(date('now'),1) ON CONFLICT(day) DO UPDATE SET requests=requests+1",[]).map_err(|e|e.to_string())?;
     tx.commit().map_err(|e|e.to_string())?;Ok(None)
 }
@@ -110,7 +109,8 @@ pub async fn status(State(a):State<App>,h:HeaderMap)->ResultApi<Json<Value>>{
     auth(&a,&h)?;let db=a.db.lock().map_err(internal)?;
     let today:i64=db.query_row("SELECT COALESCE(SUM(requests),0) FROM research_usage WHERE day=date('now')",[],|r|r.get(0)).map_err(internal)?;
     let month:i64=db.query_row("SELECT COALESCE(SUM(requests),0) FROM research_usage WHERE day>=date('now','start of month')",[],|r|r.get(0)).map_err(internal)?;
-    Ok(Json(json!({"configured":key().is_ok(),"mock":a.mock,"daily_attempts":today,"monthly_attempts":month,"daily_limit":SEARCH_DAILY,"monthly_limit":SEARCH_MONTHLY,"cache_hours":24,"billing_verified":false})))
+    let cap=usage_policy::caps(&db,"tavily").map_err(internal)?;
+    Ok(Json(json!({"configured":key().is_ok(),"mock":a.mock,"daily_attempts":today,"monthly_attempts":month,"daily_limit":cap.daily,"monthly_limit":cap.monthly,"cache_hours":24,"billing_verified":false})))
 }
 #[cfg(test)]
 mod tests{

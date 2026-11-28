@@ -107,6 +107,7 @@ pub async fn decision(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(d)
     let (name,desc,kind,mt,b)={
         let db=a.db.lock().map_err(internal)?;
         let row:(String,String,String,String,Vec<u8>)=db.query_row("SELECT name,description,kind,mime,bytes FROM roblox_uploads WHERE id=?1 AND state='pending' AND digest=?2 AND creator=?3 AND universe=?4",params![id,d.review_hash,creator,universe],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(internal)?.ok_or_else(||ApiError(StatusCode::CONFLICT,"Review exact pending file and account".into()))?;
+        usage_policy::reserve_db(&db,"roblox",false).map_err(bad)?;
         db.execute("UPDATE roblox_uploads SET state='submitting' WHERE id=?1",[id]).map_err(internal)?;row
     };
     let mut ctx=json!({"creator":{"userId":creator},"expectedPrice":0});
@@ -128,6 +129,7 @@ pub async fn refresh(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>)->Result
     let (key,creator,universe)=connection()?;
     let (op,existing):(String,Option<String>)={let db=a.db.lock().map_err(internal)?;db.query_row("SELECT operation,asset_id FROM roblox_uploads WHERE id=?1 AND creator=?2 AND universe=?3 AND state IN ('processing','reviewing','uploaded')",params![id,creator,universe],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?.ok_or_else(||bad("No confirmed Roblox operation"))?};
     let c=client()?;
+    usage_policy::reserve(&a,"roblox",false).map_err(bad)?;
     let v=if let Some(asset)=existing{
         payload(c.get(format!("https://apis.roblox.com/assets/v1/assets/{asset}")).header("x-api-key",&key).send().await.map_err(internal)?).await?
     }else{
@@ -149,7 +151,7 @@ pub async fn grant(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(g):Js
     auth(&a,&h)?;if a.mock||!g.approved{return Err(bad("Explicit live approval of permanent game access required"));}
     let (key,creator,universe)=connection()?;let c=client()?;
     if g.universe!=universe||!numeric(&g.asset_id){return Err(bad("Grant only to configured universe and confirmed asset"));}
-    let kind:String={let db=a.db.lock().map_err(internal)?;let k=db.query_row("SELECT kind FROM roblox_uploads WHERE id=?1 AND creator=?2 AND universe=?3 AND asset_id=?4 AND state='uploaded' AND grant_state='not_granted'",params![id,creator,universe,g.asset_id],|r|r.get(0)).optional().map_err(internal)?.ok_or_else(||bad("Moderated asset and ungranted request required"))?;db.execute("UPDATE roblox_uploads SET grant_state='submitting' WHERE id=?1",[id]).map_err(internal)?;k};
+    let kind:String={let db=a.db.lock().map_err(internal)?;let k=db.query_row("SELECT kind FROM roblox_uploads WHERE id=?1 AND creator=?2 AND universe=?3 AND asset_id=?4 AND state='uploaded' AND grant_state='not_granted'",params![id,creator,universe,g.asset_id],|r|r.get(0)).optional().map_err(internal)?.ok_or_else(||bad("Moderated asset and ungranted request required"))?;usage_policy::reserve_db(&db,"roblox",false).map_err(bad)?;db.execute("UPDATE roblox_uploads SET grant_state='submitting' WHERE id=?1",[id]).map_err(internal)?;k};
     let asset=g.asset_id.parse::<i64>().map_err(internal)?;
     let res=match c.patch("https://apis.roblox.com/asset-permissions-api/v1/assets/permissions").header("x-api-key",key).json(&json!({"subjectType":"Universe","subjectId":universe,"action":"Use","requests":[{"assetId":asset,"grantToDependencies":kind=="Decal"}]})).send().await{Ok(r)=>payload(r).await,Err(_)=>Err(bad("Grant outcome unknown"))};
     let ok=res.as_ref().ok().is_some_and(|v|v["successAssetIds"].as_array().is_some_and(|ids|ids.iter().any(|x|asset_id(x).as_deref()==Some(g.asset_id.as_str())))&&v["errors"].as_array().is_none_or(|a|a.is_empty()));
@@ -173,6 +175,7 @@ pub async fn pass_icon(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(p
         mime("Image",&b)?;
         let w=u32::from_be_bytes(b[16..20].try_into().unwrap());let h=u32::from_be_bytes(b[20..24].try_into().unwrap());
         if w!=h||w>512{return Err(bad("Pass icon must be square and at most 512px"));}
+        usage_policy::reserve_db(&db,"roblox",false).map_err(bad)?;
         let n=db.execute("INSERT OR IGNORE INTO roblox_pass_icon_updates(upload_id,pass_id,universe,state) VALUES(?1,?2,?3,'submitting')",params![id,p.pass_id,universe]).map_err(internal)?;
         if n!=1{return Err(ApiError(StatusCode::CONFLICT,"Pass update already requested; reconcile in Creator Dashboard".into()));}
         b
