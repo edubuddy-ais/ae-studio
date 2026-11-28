@@ -64,6 +64,7 @@ Live provider calls, Obsidian application integration, Roblox Studio, real devic
 - Windows CI builds the installer from main and runs a silent install, two isolated launcher modes, a bundled Python import check, and a data-preserving silent uninstall before uploading its artifact. The package installs per user. There is no signing certificate configured.
 - Windows resource sampling now uses `GlobalMemoryStatusEx` and `GetSystemTimes` every two seconds at most. CPU percentage becomes available after two samples. The Windows resource smoke test checks CPU range and available physical memory.
 - The generated Windows x64 installer passed silent install to a path with spaces under Wine. The installed launcher started live and mock local workspaces, restarted with its DPAPI-protected key, and ran the bundled Python imports. All three HTTP suites passed against the installed Windows backend under Wine, including the encrypted provider credential check. Silent uninstall removed the app and preserved the vault.
+- The Windows portable launcher opened the actual desktop window under Wine. The Overview capture showed the eight navigation entries and a connected mock backend, with the workspace cover and mascots rendered.
 - Native Windows runner results, production GPU behavior, and performance with Studio, Discord and Chrome on the 8 GB RAM / RTX 3050 target remain release gates. The cloud proxy denied the GitHub Actions status API. A public release has not been published.
 
 ## Live local tool verification

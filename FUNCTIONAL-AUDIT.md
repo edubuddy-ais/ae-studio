@@ -15,6 +15,10 @@ This audit covers the actions reachable from the eight native pages and the loca
 | Library | Project scan/filter, asset details and full-color preview, opening code and Blender paths. Earlier native display check exercised the scan and image preview. | Reference annotations, video frame export, license/tag management, before/after views and asset versioning. |
 | Settings | Official sign-in launch, CLI status and enable, masked Gemini, Groq, OpenRouter, and FreeLLMAPI discovery, model activation and disconnection, Windows DPAPI persistence, workspace information, refresh and mascot toggles, diagnostics, lead model and effort, and request budgets. Local tests verify selected-route inference, confirmation, replay rejection, no fallback, budget enforcement, and exclusion of priced OpenRouter models. | Live account checks, provider-specific pricing and vision verification, multi-key pooling per provider, update settings, backup/import, target GPU metrics. |
 
+- The project badge opens Settings. Open Studio and the Overview shortcuts navigate to existing pages. The application still opens one workspace per launcher profile.
+- Run 3 reviewers submits the three age profiles for the selected device. A six-profile run currently requires selecting each device in turn. Any inferred reactions are simulations.
+- The mission, research, artist render, audiovisual plan and Roblox upload review routes are available in the local API. The eight-page client currently uses its workflow builder, procedural asset tools, and separate explicitly approved upload helper for those surfaces.
+
 ## Local HTTP surface
 
 | Routes | Verification and limitations |
