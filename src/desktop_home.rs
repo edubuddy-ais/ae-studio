@@ -644,6 +644,9 @@ impl Studio {
                 )));
                 skin::meter(ui, used as f32 / total as f32, 5.0);
             }
+            if let Some(cpu) = r["cpu_percent"].as_f64() {
+                ui.label(skin::subtle(format!("System CPU  {cpu:.1}%")));
+            }
             if r["new_work_paused_for_ram"] == true {
                 skin::status(ui, skin::AMBER, "Work paused for available memory");
             }
@@ -772,7 +775,11 @@ impl Studio {
     fn settings_connections(&mut self, ui: &mut Ui) {
         skin::card(ui, |ui| {
             skin::card_title(ui, Icon::Link, "Connected accounts");
-            ui.label(skin::subtle("Sign in with the official desktop CLIs."));
+            ui.label(skin::subtle(
+                "Sign in, then enable the CLI for advisory tasks.",
+            ));
+            let providers = self.data("providers");
+            let live = self.data("project")["mock"] == false;
             for (i, agent, detail) in [(0, "claude", "Claude Code"), (1, "codex", "OpenAI Codex")] {
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -780,9 +787,22 @@ impl Studio {
                     skin::sprite(ui.painter(), r, &self.sprites[i]);
                     ui.vertical(|ui| {
                         ui.label(skin::heading(agent_label(agent), 14.0));
-                        ui.label(skin::subtle(detail));
+                        ui.label(skin::subtle(if providers[agent]["enabled"] == true {
+                            "Enabled for advisory tasks"
+                        } else {
+                            detail
+                        }));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled_ui(live, |ui| {
+                                skin::button(ui, Icon::Check, "Enable", false)
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            self.mutate(&format!("/v1/providers/{agent}/enable-cli"), json!({}));
+                        }
                         if skin::button(ui, Icon::Link, "Sign in", false).clicked() {
                             self.open_sign_in(agent);
                         }
@@ -842,7 +862,7 @@ impl Studio {
                     self.send(
                         "provider_check",
                         "/v1/providers/check",
-                        Some(json!({"provider":provider,"key":key})),
+                        Some(json!({"provider":provider,"key":key,"authorize_configuration":true})),
                     );
                     self.provider_check_pending = self.pending > pending;
                 }
@@ -853,7 +873,7 @@ impl Studio {
             if self.provider_check_pending {
                 ui.spinner();
             }
-            if let Some(result) = self.cache.get("provider_check") {
+            if let Some(result) = self.cache.get("provider_check").cloned() {
                 let models = result["models"]
                     .as_array()
                     .map(Vec::as_slice)
@@ -863,18 +883,53 @@ impl Studio {
                     skin::GREEN,
                     &format!(
                         "{} returned {} model IDs",
-                        agent_label(&txt(result, "provider")),
+                        agent_label(&txt(&result, "provider")),
                         models.len()
                     ),
                 );
                 if result["partial"] == true {
                     ui.label(skin::subtle("Additional models are available."));
                 }
-                ui.collapsing("Available models", |ui| {
-                    for model in models.iter().filter_map(Value::as_str) {
-                        ui.label(model);
-                    }
-                });
+                let provider = txt(&result, "provider");
+                let reviewer = provider != "gemini";
+                egui::ComboBox::from_id_salt("activate-model")
+                    .selected_text(if self.provider_model.is_empty() {
+                        "Choose a model"
+                    } else {
+                        &self.provider_model
+                    })
+                    .show_ui(ui, |ui| {
+                        for model in models.iter().filter_map(Value::as_str) {
+                            ui.selectable_value(&mut self.provider_model, model.to_string(), model);
+                        }
+                    });
+                if reviewer {
+                    ui.checkbox(
+                        &mut self.provider_free,
+                        "I have confirmed free-only billing for this route",
+                    );
+                }
+                if ui
+                    .add_enabled_ui(
+                        !self.provider_model.is_empty()
+                            && (!reviewer || self.provider_free)
+                            && result["discovery"].is_string()
+                            && self.pending == 0,
+                        |ui| skin::button(ui, Icon::Check, "Use selected model", true),
+                    )
+                    .inner
+                    .clicked()
+                {
+                    self.send("connection_saved", "/v1/providers/activate", Some(json!({
+                        "provider":provider,"model":self.provider_model,"discovery":result["discovery"],
+                        "confirm_free":self.provider_free
+                    })));
+                }
+                ui.label(skin::subtle(if cfg!(windows) {
+                    "Saved credentials are protected by Windows."
+                } else {
+                    "This connection lasts until the backend exits."
+                }));
             }
             ui.separator();
             let p = self.data("providers");
@@ -886,6 +941,11 @@ impl Studio {
                 ui.horizontal(|ui| {
                     ui.label(name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if p[id]["managed"] == true
+                            && skin::button(ui, Icon::Link, "Disconnect", false).clicked()
+                        {
+                            self.mutate(&format!("/v1/providers/{id}/disconnect"), json!({}));
+                        }
                         let configured = p[id]["configured"] == true;
                         ui.label(skin::subtle(if configured {
                             "Configured"
@@ -895,9 +955,7 @@ impl Studio {
                     });
                 });
             }
-            ui.label(skin::subtle(
-                "Model discovery leaves inference settings unchanged.",
-            ));
+            ui.label(skin::subtle("Select a verified model to enable inference."));
         });
     }
 

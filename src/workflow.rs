@@ -21,8 +21,8 @@ pub struct Workflow {
     title: String,
     steps: Vec<Step>,
 }
-fn validate_step(s: &Step) -> bool {
-    AGENTS.iter().any(|(i, _, _)| *i == s.agent.as_str())
+fn validate_step(a: &App, s: &Step) -> bool {
+    profiles::assignment(a, &s.agent).is_ok()
         && !s.prompt.trim().is_empty()
         && s.prompt.len() <= 24000
         && (!light_worker(&s.agent) || s.prompt.len() <= 8000)
@@ -53,7 +53,7 @@ pub async fn create(
         return Err(bad("Invalid workflow size/title"));
     }
     for (i, s) in w.steps.iter().enumerate() {
-        if !validate_step(s)
+        if !validate_step(&a, s)
             || s.depends_on.iter().any(|d| *d >= i)
             || s.depends_on.iter().collect::<HashSet<_>>().len() != s.depends_on.len()
         {
@@ -62,6 +62,11 @@ pub async fn create(
             ));
         }
     }
+    let prompts: Vec<_> = w
+        .steps
+        .iter()
+        .map(|step| providers::redact(&a, step.prompt.clone()))
+        .collect();
     let mut db = a.db.lock().map_err(internal)?;
     let tx = db.transaction().map_err(internal)?;
     let n: i64 = tx
@@ -78,10 +83,10 @@ pub async fn create(
         .map_err(internal)?;
     let wid = tx.last_insert_rowid();
     let mut ids = Vec::new();
-    for s in &w.steps {
+    for (s, prompt) in w.steps.iter().zip(prompts) {
         tx.execute(
             "INSERT INTO tasks(agent,prompt,skills) VALUES(?1,?2,?3)",
-            params![s.agent, s.prompt, json!(s.skills).to_string()],
+            params![s.agent, prompt, json!(s.skills).to_string()],
         )
         .map_err(internal)?;
         let id = tx.last_insert_rowid();
@@ -135,6 +140,12 @@ pub async fn pause(
         .and_then(Value::as_bool)
         .ok_or_else(|| bad("paused must be boolean"))?;
     let db = a.db.lock().map_err(internal)?;
+    if !p && tools_guard::active(&db).map_err(internal)? {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Wait for the active tool to finish".into(),
+        ));
+    }
     if !p && db
         .query_row(
             "SELECT count(*) FROM tasks WHERE status IN ('external_running','external_cancelling')",
@@ -205,7 +216,7 @@ pub fn prior_context(a: &App, id: i64) -> Result<String, String> {
     }
     Ok(chars(&out, 8000))
 }
-fn note_dir(a: &App) -> Result<PathBuf, String> {
+pub fn note_dir(a: &App, category: &str) -> Result<PathBuf, String> {
     let base = a
         .vault
         .canonicalize()
@@ -216,10 +227,14 @@ fn note_dir(a: &App) -> Result<PathBuf, String> {
         .map_err(|_| "Project unavailable".to_string())?;
     let name = hash(&project.to_string_lossy());
     let mut path = base.clone();
-    for p in ["Ae Studio", &name[..16], "Handoffs"] {
+    for p in ["Ae Studio", &name[..16], category] {
         path.push(p);
         if !path.exists() {
-            fs::create_dir(&path).map_err(|_| "Cannot create memory folder".to_string())?;
+            if let Err(error) = fs::create_dir(&path) {
+                if error.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err("Cannot create memory folder".into());
+                }
+            }
         }
         if !within(&path, &base)
             || fs::symlink_metadata(&path)
@@ -233,30 +248,25 @@ fn note_dir(a: &App) -> Result<PathBuf, String> {
     Ok(path)
 }
 pub fn retrieve(a: &App, id: i64, t: &NewTask) -> Result<String, String> {
-    let dir = note_dir(a)?;
-    let mut notes = search_vault(&a.vault, &t.prompt);
-    let prefix = dir
-        .strip_prefix(&a.vault)
-        .map_err(|_| "Vault path changed")?;
-    notes.extend(search_vault(&dir, &t.prompt).into_iter().map(|mut note| {
-        if let Some(path) = note["path"].as_str() {
-            note["path"] = json!(prefix.join(path));
-        }
-        note
-    }));
-    // The owner-provided vault is the primary shared Roblox reference source.
-    // Supplement task hits with at most two role-specific references, deduplicated by path.
-    if let Some(query)=departments::vault_query(&t.agent){
-        let mut added=0;
-        for note in search_vault(&a.vault,query){
-            if notes.iter().any(|n|n["path"]==note["path"]){continue;}
-            notes.push(note);added+=1;if added>=2{break;}
+    let mut notes = vault::find(a, &t.prompt)?;
+    if let Some(query) = departments::vault_query(&t.agent) {
+        let mut added = 0;
+        for note in vault::find(a, query)? {
+            if notes.iter().any(|n| n["path"] == note["path"]) {
+                continue;
+            }
+            notes.push(note);
+            added += 1;
+            if added >= 2 {
+                break;
+            }
         }
     }
-    let prior = match studio_company::handoffs(a,id)? {
-        Some(s) => s,
-        None => prior_context(a,id)?,
+    let prior = match studio_company::handoffs(a, id)? {
+        Some(handoffs) => handoffs,
+        None => prior_context(a, id)?,
     };
+    let context = context(a, t, &notes)?;
     let db = a.db.lock().map_err(|_| "Database lock".to_string())?;
     db.execute(
         "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'retrieve',?2)",
@@ -266,7 +276,7 @@ pub fn retrieve(a: &App, id: i64, t: &NewTask) -> Result<String, String> {
         ],
     )
     .map_err(|e| e.to_string())?;
-    Ok(format!("{}\n{}", context(a, t, &notes), prior))
+    Ok(format!("{context}\n{prior}"))
 }
 pub fn redact(s: &str) -> String {
     let known = [
@@ -310,7 +320,7 @@ fn handoff(
     status: &str,
     result: &str,
 ) -> Result<(), String> {
-    let dir = note_dir(a)?;
+    let dir = note_dir(a, "Handoffs")?;
     let mut rng = [0u8; 8];
     OsRng.fill_bytes(&mut rng);
     let path = dir.join(format!("Task-{id}-{}.md", hex::encode(rng)));
@@ -407,21 +417,64 @@ pub async fn add_skill(
     ))
 }
 
-fn memory_snapshot() -> (u64, u64) {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_memory();
-    (sys.total_memory(), sys.available_memory())
+pub struct ResourceSampler {
+    system: sysinfo::System,
+    sampled: std::time::Instant,
+    threshold: u64,
 }
-pub fn low_memory() -> bool {
-    let (total, available) = memory_snapshot();
-    total > 0 && available < 512 * 1024 * 1024
+
+impl ResourceSampler {
+    pub fn new() -> Self {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        system.refresh_cpu_usage();
+        let threshold = env::var("NEXUS_MIN_AVAILABLE_MB")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(512)
+            .clamp(256, 4096)
+            * 1024
+            * 1024;
+        Self {
+            system,
+            sampled: std::time::Instant::now(),
+            threshold,
+        }
+    }
+
+    fn refresh(&mut self) {
+        if self.sampled.elapsed() >= Duration::from_secs(2) {
+            self.system.refresh_memory();
+            self.system.refresh_cpu_usage();
+            self.sampled = std::time::Instant::now();
+        }
+    }
+
+    fn low_memory(&self) -> bool {
+        self.system.total_memory() > 0 && self.system.available_memory() < self.threshold
+    }
 }
+
+pub fn low_memory(a: &App) -> bool {
+    let Ok(mut sample) = a.resources.lock() else {
+        return true;
+    };
+    sample.refresh();
+    sample.low_memory()
+}
+
 pub async fn resources(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
-    let (total, available) = memory_snapshot();
-    Ok(Json(
-        json!({"system_ram_bytes":total,"available_ram_bytes":available,"new_work_paused_for_ram":total>0 && available<512*1024*1024,"threshold_bytes":512*1024*1024,"max_workers":1,"vram_monitoring":false}),
-    ))
+    let mut sample = a.resources.lock().map_err(internal)?;
+    sample.refresh();
+    Ok(Json(json!({
+        "system_ram_bytes":sample.system.total_memory(),
+        "available_ram_bytes":sample.system.available_memory(),
+        "cpu_percent":sample.system.global_cpu_usage(),
+        "new_work_paused_for_ram":sample.low_memory(),
+        "threshold_bytes":sample.threshold,
+        "max_workers":1,"vram_monitoring":false
+    })))
 }
 #[derive(Deserialize)]
 pub struct Followup {
@@ -445,6 +498,7 @@ pub async fn followup(
     {
         return Err(bad("Invalid lead followup"));
     }
+    let prompt = providers::redact(&a, f.prompt);
     let mut db = a.db.lock().map_err(internal)?;
     let tx = db.transaction().map_err(internal)?;
     let agent: String = tx
@@ -481,7 +535,7 @@ pub async fn followup(
     }
     tx.execute(
         "INSERT INTO tasks(agent,prompt,skills) VALUES(?1,?2,?3)",
-        params![f.agent, f.prompt, json!(f.skills).to_string()],
+        params![f.agent, prompt, json!(f.skills).to_string()],
     )
     .map_err(internal)?;
     let next = tx.last_insert_rowid();

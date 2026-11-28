@@ -30,6 +30,17 @@ Settings groups account sign-in, masked key discovery, workspace details, and pr
 
 The Linux release build, eight Rust tests, eleven Python fixture tests, and both HTTP smoke tests passed. Native display checks covered all eight pages at 1460 × 870, compact Overview and Settings at 900 × 690, mock task submission, both account commands with local terminal fixtures, masked model discovery against a loopback gateway, vault search, and full-color Library and Studio previews. Windows display and live account authentication remain unverified.
 
+## Connection, orchestration and workspace phase
+
+- Settings activates a model only from a fresh connection check. A reviewer route requires explicit free-only confirmation. Disconnecting a selected reviewer blocks inference instead of falling back. Windows connections use current-user DPAPI. Other platforms retain the key only for the backend session. Authentication and inference were exercised against a real local HTTP fixture, not an upstream model account.
+- Official Claude and Codex CLI enablement checks the executable's sign-in status before allowing advisory requests. CLI prompts go through stdin, output is bounded, and unrelated application credentials are removed. The Linux fixture exercised the actual subprocess and checked specialist instructions and vault context.
+- Specialist profiles inherit one lead connection and approved shared skills. Identical outstanding tasks coalesce, and an active specialist cannot be edited or deleted. Asset operations respect the single-worker queue and exclusive helper reservation.
+- The Obsidian-compatible vault index bounds cached Markdown and excludes sibling project folders. It retrieves real notes and handoffs before task execution. Verified notes have revision checks and retain previous Markdown. The live local smoke test verified these files, linked notes and project isolation.
+- Playtesting sends consented embedded frames through the backend to the chosen reviewer route. API keys stay out of the playtest helper. Loopback tests verified frame routing, the report gate and the absence of fallback. Real Roblox Studio sessions were not available.
+- CPU and RAM use a shared sampler. The memory gate remains configurable and defaults to 512 MiB available. The target Windows workload and GPU budget are still unmeasured.
+
+Linux verification passed for the locked release build, eight Rust tests, eleven Python tests, and three HTTP/integration suites. The full operations suite used Blender 4.3.2 to generate a scene, inspect it, produce an 84-triangle preview and validate GLB and FBX exports. The launcher started both isolated workspaces in the native Linux bundle check. See [FUNCTIONAL-AUDIT.md](FUNCTIONAL-AUDIT.md) for each page, route group and outstanding requirement.
+
 ## Roadmap and release gates
 
 1. Verify Windows x64 CI and the desktop launcher on Windows. Test DPAPI behavior, process containment, and shutdown during external work.

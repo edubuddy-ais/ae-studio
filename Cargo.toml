@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "sync", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "sync", "signal", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -29,7 +29,15 @@ name = "ae-studio"
 path = "src/desktop.rs"
 required-features = ["desktop"]
 
+[[bin]]
+name = "AeStudio"
+path = "src/launcher.rs"
+required-features = ["desktop"]
+
 [profile.release]
 opt-level = "s"
 lto = "thin"
 strip = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

@@ -136,6 +136,9 @@ struct Studio {
     library_preview: Option<egui::TextureHandle>,
     playtest_preview: Option<(String, i64, egui::TextureHandle)>,
     note_selection: usize,
+    verified_id: String,
+    verified_md: String,
+    verified_revision: String,
     upload_file: String,
     mcp_file: String,
     plan_agent: String,
@@ -147,12 +150,19 @@ struct Studio {
     provider_choice: String,
     provider_check_pending: bool,
     ai_settings_draft: Option<Value>,
+    provider_model: String,
+    provider_free: bool,
     file: String,
     edit: String,
     base_hash: String,
     proposal_task: String,
     followup: String,
     followup_agent: String,
+    profile_id: String,
+    profile_name: String,
+    profile_lead: String,
+    profile_instructions: String,
+    profile_skills: String,
     filter: String,
     sound: String,
     duration: f32,
@@ -161,6 +171,8 @@ struct Studio {
     tool_file: String,
     tool_result: String,
     tool_busy: bool,
+    pending_tool: Option<(String, Vec<String>)>,
+    tool_lease: Option<String>,
     tool_tx: mpsc::Sender<String>,
     tool_rx: mpsc::Receiver<String>,
     mesh: Vec<Tri>,
@@ -220,6 +232,9 @@ impl Studio {
             library_preview: None,
             playtest_preview: None,
             note_selection: 0,
+            verified_id: String::new(),
+            verified_md: String::new(),
+            verified_revision: String::new(),
             upload_file: String::new(),
             mcp_file: String::new(),
             plan_agent: "claude".into(),
@@ -231,12 +246,19 @@ impl Studio {
             provider_choice: "auto".into(),
             provider_check_pending: false,
             ai_settings_draft: None,
+            provider_model: String::new(),
+            provider_free: false,
             file: String::new(),
             edit: String::new(),
             base_hash: String::new(),
             proposal_task: String::new(),
             followup: String::new(),
             followup_agent: "codex".into(),
+            profile_id: String::new(),
+            profile_name: String::new(),
+            profile_lead: "codex".into(),
+            profile_instructions: String::new(),
+            profile_skills: String::new(),
             filter: String::new(),
             sound: "slash".into(),
             duration: 1.0,
@@ -245,6 +267,8 @@ impl Studio {
             tool_file: String::new(),
             tool_result: String::new(),
             tool_busy: false,
+            pending_tool: None,
+            tool_lease: None,
             tool_tx,
             tool_rx,
             mesh: vec![],
@@ -273,6 +297,7 @@ impl Studio {
     fn refresh(&mut self) {
         for (tag, path) in [
             ("health", "/health"),
+            ("agents", "/v1/agents"),
             ("tasks", "/v1/tasks"),
             ("project", "/v1/project"),
             ("resources", "/v1/resources"),
@@ -306,13 +331,19 @@ impl Studio {
             self.pending = self.pending.saturating_sub(1);
             if r.tag == "provider_check" {
                 self.provider_check_pending = false;
+                self.provider_model.clear();
+                self.provider_free = false;
             }
             if r.tag == "submitted_task" {
                 self.new_task_pending = false;
             }
             match r.result {
                 Ok(v) => {
-                    if r.tag == "submitted_task" || r.tag == "action" {
+                    if r.tag == "submitted_task" || r.tag == "action" || r.tag == "connection_saved"
+                    {
+                        if r.tag == "connection_saved" {
+                            self.cache.remove("provider_check");
+                        }
                         if r.tag == "submitted_task" {
                             self.prompt.clear();
                             self.new_task_open = false;
@@ -334,6 +365,21 @@ impl Studio {
                         self.ai_settings_draft = None;
                         self.cache.insert("ai_settings".into(), v);
                         self.notice = "AI models and request budgets saved".into();
+                    } else if r.tag == "verified_saved" {
+                        if v["id"] == self.verified_id {
+                            self.verified_revision = txt(&v, "revision");
+                        }
+                        self.notice = "Verified note saved to the project vault".into();
+                    } else if r.tag == "tool_reserve" {
+                        if let (Some(lease), Some((mode, args))) =
+                            (v["lease"].as_str(), self.pending_tool.take())
+                        {
+                            self.tool_lease = Some(lease.to_owned());
+                            self.spawn_tool(mode, args);
+                        } else {
+                            self.tool_busy = false;
+                            self.tool_result = "Tool reservation failed".into();
+                        }
                     } else if r.tag == "file" {
                         self.edit = txt(&v, "content");
                         self.base_hash = txt(&v, "base_hash");
@@ -363,6 +409,10 @@ impl Studio {
                 }
                 Err(e) => {
                     self.cache.remove(&r.tag);
+                    if r.tag == "tool_reserve" {
+                        self.pending_tool = None;
+                        self.tool_busy = false;
+                    }
                     self.notice = e;
                 }
             }
@@ -370,6 +420,13 @@ impl Studio {
         while let Ok(s) = self.tool_rx.try_recv() {
             self.tool_busy = false;
             self.tool_result = s;
+            if let Some(lease) = self.tool_lease.take() {
+                self.send(
+                    "tool_release",
+                    "/v1/tools/end",
+                    Some(json!({"lease":lease})),
+                );
+            }
             if self.pending == 0 {
                 self.refresh();
             }
@@ -415,7 +472,29 @@ impl Studio {
     }
     fn submit(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            Self::agent_select(ui, "task-agent", &mut self.agent, true);
+            let agents = items(&self.data("agents"));
+            if agents.is_empty() {
+                Self::agent_select(ui, "task-agent", &mut self.agent, true);
+            } else {
+                let current = agents
+                    .iter()
+                    .find(|p| p["id"] == self.agent)
+                    .and_then(|p| p["name"].as_str())
+                    .unwrap_or_else(|| agent_label(&self.agent))
+                    .to_owned();
+                egui::ComboBox::from_id_salt("task-agent")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for profile in &agents {
+                            let id = txt(profile, "id");
+                            let label = profile["name"]
+                                .as_str()
+                                .unwrap_or_else(|| agent_label(&id))
+                                .to_owned();
+                            ui.selectable_value(&mut self.agent, id, label);
+                        }
+                    });
+            }
             ui.add(
                 egui::TextEdit::singleline(&mut self.skill)
                     .hint_text("Shared skill IDs (optional)"),
@@ -481,15 +560,39 @@ impl Studio {
         }
         self.tool_busy = true;
         self.tool_result = "Running owner-authorized helper…".into();
-        let mode = mode.to_string();
+        if mode == "playtest" {
+            self.spawn_tool(mode.to_string(), args);
+        } else {
+            self.pending_tool = Some((mode.to_string(), args));
+            self.send(
+                "tool_reserve",
+                "/v1/tools/begin",
+                Some(json!({"tool":mode})),
+            );
+            if self.pending == 0 {
+                self.pending_tool = None;
+                self.tool_busy = false;
+            }
+        }
+    }
+
+    fn spawn_tool(&self, mode: String, args: Vec<String>) {
         let tx = self.tool_tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let res = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
-                .arg("tools/desktop_tools.py")
-                .arg(mode)
-                .args(args)
-                .output();
+            let res = std::process::Command::new(std::env::var_os("AE_PYTHON_EXE").unwrap_or_else(
+                || {
+                    if cfg!(windows) {
+                        "python".into()
+                    } else {
+                        "python3".into()
+                    }
+                },
+            ))
+            .arg("tools/desktop_tools.py")
+            .arg(mode)
+            .args(args)
+            .output();
             let out = match res {
                 Ok(o) => format!(
                     "Exit {}\n{}\n{}",

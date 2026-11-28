@@ -199,6 +199,60 @@ impl Studio {
                 }
             });
         });
+        self.specialists(ui);
+    }
+
+    fn specialists(&mut self, ui: &mut Ui) {
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Team, "Specialist profiles");
+            for profile in items(&self.data("agents"))
+                .into_iter()
+                .filter(|a| a["role"] == "specialist")
+            {
+                let id = txt(&profile, "id");
+                let lead = txt(&profile, "lead");
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    row_heading(
+                        ui,
+                        Icon::Team,
+                        &txt(&profile, "name"),
+                        &format!("{} connection · Advisory", agent_label(&lead)),
+                    );
+                    if skin::button(ui, Icon::Plus, "Assign", false).clicked() {
+                        self.agent = id.clone();
+                        self.new_task_open = true;
+                    }
+                    if skin::button(ui, Icon::Settings, "Edit", false).clicked() {
+                        self.profile_id = id.clone();
+                        self.profile_name = txt(&profile, "name");
+                        self.profile_instructions = txt(&profile, "instructions");
+                        self.profile_lead = lead;
+                        self.profile_skills = profile["skills"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                    }
+                    if skin::button(ui, Icon::Shield, "Remove", false).clicked() {
+                        self.mutate(&format!("/v1/agents/profiles/{id}/remove"), json!({}));
+                    }
+                });
+            }
+            ui.collapsing("Create or update a specialist", |ui| {
+                input(ui, &mut self.profile_id, "ID beginning with custom-");
+                input(ui, &mut self.profile_name, "Display name");
+                Self::agent_select(ui, "profile-lead", &mut self.profile_lead, false);
+                ui.add(egui::TextEdit::multiline(&mut self.profile_instructions).hint_text("Owner-approved instructions").desired_rows(5).desired_width(ui.available_width()));
+                input(ui, &mut self.profile_skills, "Shared skill IDs, comma separated");
+                if skin::button(ui, Icon::Check, "Save specialist", true).clicked() {
+                    let skills = self.profile_skills.split(',').map(str::trim).filter(|id| !id.is_empty()).collect::<Vec<_>>();
+                    self.mutate("/v1/agents/profiles", json!({"id":self.profile_id,"name":self.profile_name,"lead":self.profile_lead,"instructions":self.profile_instructions,"skills":skills}));
+                }
+            });
+        });
     }
 
     fn office(&self, ui: &mut Ui, tasks: &[Value]) {
@@ -1199,6 +1253,19 @@ impl Studio {
             self.note_map(ui, &vault, &notes);
             self.note_detail(ui, &vault, &notes);
         }
+        skin::card(ui, |ui| {
+            ui.collapsing("Save owner-verified knowledge", |ui| {
+                ui.label(skin::subtle("Write a project note with the observation and evidence you verified."));
+                if input(ui, &mut self.verified_id, "Note ID").changed() {
+                    self.verified_revision.clear();
+                }
+                ui.add(egui::TextEdit::multiline(&mut self.verified_md).hint_text("Verified finding and evidence").desired_rows(5).desired_width(ui.available_width()));
+                if skin::button(ui, Icon::Check, "Save verified note", true).clicked() {
+                    let expected = (!self.verified_revision.is_empty()).then_some(&self.verified_revision);
+                    self.send("verified_saved", "/v1/memory/verified", Some(json!({"id":self.verified_id,"markdown":self.verified_md,"expected":expected})));
+                }
+            });
+        });
     }
 
     fn note_map(&mut self, ui: &mut Ui, vault: &str, notes: &[Value]) {

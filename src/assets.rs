@@ -125,7 +125,14 @@ pub async fn list(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> 
     let rows=q.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"task":r.get::<_,i64>(1)?,"path":r.get::<_,String>(2)?,"base_hash":r.get::<_,String>(3)?,"content":r.get::<_,String>(4)?,"state":r.get::<_,String>(5)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
     Ok(Json(json!(rows)))
 }
-fn require_idle(db: &Connection) -> ResultApi<()> {
+pub(crate) fn require_idle(db: &Connection) -> ResultApi<()> {
+    if tools_guard::active(db).map_err(internal)? {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Another project tool is active".into(),
+        ));
+    }
+
     let n:i64=db.query_row("SELECT count(*) FROM tasks WHERE status IN ('running','cancelling','external_running','external_cancelling')",[],|r|r.get(0)).map_err(internal)?;
     if n > 0 {
         return Err(ApiError(

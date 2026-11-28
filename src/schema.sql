@@ -19,3 +19,5 @@ CREATE TABLE IF NOT EXISTS roblox_uploads(id INTEGER PRIMARY KEY, task_id INTEGE
 
 CREATE TABLE IF NOT EXISTS roblox_pass_icon_updates(upload_id INTEGER PRIMARY KEY REFERENCES roblox_uploads(id),pass_id TEXT NOT NULL,universe TEXT NOT NULL,state TEXT NOT NULL,created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS roblox_asset_integrations(upload_id INTEGER PRIMARY KEY REFERENCES roblox_uploads(id),task_id INTEGER NOT NULL REFERENCES tasks(id));
+CREATE TABLE IF NOT EXISTS provider_connections(provider TEXT PRIMARY KEY, model TEXT NOT NULL, secret BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, lead TEXT NOT NULL, instructions TEXT NOT NULL, skills TEXT NOT NULL);

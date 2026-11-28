@@ -70,15 +70,39 @@ try:
             assert req(check,{'key':fake_key}) == expected
             assert req(check,{'provider':'freellmapi'}) == expected
             assert len(discoveries)==2 and not seen
+            staged = req(check,{'key':fake_key,'authorize_configuration':True})
+            activate = '/v1/providers/activate'
+            selection = {'provider':'freellmapi','discovery':staged['discovery'],'model':'fixture-text'}
+            for invalid in (selection, dict(selection,confirm_free=True,model='not-discovered')):
+                try:
+                    req(activate,invalid)
+                except HTTPError as e:
+                    assert e.code == 400
+                else:
+                    raise AssertionError('Accepted an unconfirmed or undiscovered reviewer')
+            same = dict(selection,confirm_free=True)
+            actual = req(activate,same)
+            assert actual['model']=='fixture-text' and 'key' not in actual
+            try:
+                req(activate,same)
+            except HTTPError as e:
+                assert e.code == 400
+            else:
+                raise AssertionError('Replayed the consumed discovery')
+            assert req('/v1/providers')['freellmapi']['managed']
             for agent in ('pc-8-10','pc-13-16','pc-18-plus','mobile-8-10','mobile-13-16','mobile-18-plus'):
                 t=finished(agent)
                 assert t['status']=='awaiting_approval',t
                 assert 'mock/free' in t['result'] and 'Synthetic test report' in t['result']
                 assert agent in seen[-1]['messages'][0]['content']
-                assert seen[-1]['model']=='auto:reviewers' and seen[-1]['stream'] is False
+                assert seen[-1]['model']=='fixture-text' and seen[-1]['stream'] is False
                 assert req('/v1/tasks/'+str(t['id'])+'/decision',{'decision':'approved'})['changes_applied'] is False
             assert len(seen)==6
             t=finished('pc-8-10'); assert t['status']=='failed' and '429' in t['result']; assert len(seen)==7
+            assert req('/v1/providers/freellmapi/disconnect',{})['disconnected']
+            t=finished('pc-8-10')
+            assert t['status']=='failed' and 'selected reviewer' in t['result']
+            assert len(seen)==7, 'Disconnected connection fell back to the environment key'
             print('Gateway smoke test passed')
         finally:
             server.terminate(); server.wait(timeout=10)

@@ -151,11 +151,15 @@ pub async fn external_begin(
     {
         return Err(bad("Invalid live tester profile"));
     }
+    providers::vision_route(&a).map_err(bad)?;
     let t = NewTask {
         agent: d.agent,
-        prompt: format!(
-            "Owner-authorized {} input simulation: {}",
-            d.device, d.scenario
+        prompt: providers::redact(
+            &a,
+            format!(
+                "Owner-authorized {} input simulation: {}",
+                d.device, d.scenario
+            ),
         ),
         skills: vec!["roblox-playtesting".into()],
     };
@@ -164,10 +168,7 @@ pub async fn external_begin(
         if !workflow::is_paused(&db).map_err(internal)? {
             return Err(bad("Pause the lead queue first"));
         }
-        let active:i64=db.query_row("SELECT count(*) FROM tasks WHERE status IN ('running','cancelling','external_running','external_cancelling')",[],|r|r.get(0)).map_err(internal)?;
-        if active != 0 {
-            return Err(bad("Another task is active"));
-        }
+        assets::require_idle(&db)?;
         db.execute(
             "INSERT INTO tasks(agent,prompt,skills,status) VALUES(?1,?2,?3,'external_running')",
             params![t.agent, t.prompt, json!(t.skills).to_string()],
@@ -176,7 +177,9 @@ pub async fn external_begin(
         db.last_insert_rowid()
     };
     match workflow::retrieve(&a, id, &t) {
-        Ok(context) => Ok(Json(json!({"id":id,"context":workflow::redact(&context)}))),
+        Ok(context) => Ok(Json(
+            json!({"id":id,"context":providers::redact(&a, context)}),
+        )),
         Err(e) => {
             if let Ok(db) = a.db.lock() {
                 let _=db.execute("UPDATE tasks SET status='failed',result='External context retrieval failed' WHERE id=?1",[id]);
@@ -261,4 +264,84 @@ pub async fn external_check(
         return Err(bad("External session stopped"));
     }
     Ok(Json(json!({"active":true})))
+}
+
+#[derive(Deserialize)]
+pub struct VisionReview {
+    instruction: String,
+    context: String,
+    screenshot: String,
+    #[serde(default)]
+    final_report: bool,
+}
+
+pub async fn external_vision(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(input): Json<VisionReview>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &headers)?;
+    if a.mock
+        || input.instruction.trim().is_empty()
+        || input.instruction.len() > 3500
+        || input.context.len() > 40_000
+        || input.screenshot.len() > 3_050_000
+    {
+        return Err(bad("Invalid live screenshot review"));
+    }
+    let image = input
+        .screenshot
+        .split_once(",")
+        .is_some_and(|(mime, body)| {
+            [
+                "data:image/png;base64",
+                "data:image/jpeg;base64",
+                "data:image/webp;base64",
+            ]
+            .contains(&mime)
+                && !body.is_empty()
+                && body.len() % 4 == 0
+                && body
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+        });
+    if !image {
+        return Err(bad("Pass a supported embedded screenshot"));
+    }
+    let (provider, url, config) = providers::vision_route(&a).map_err(bad)?;
+    if !external_is_running(&a, id)? {
+        return Err(bad("External session stopped"));
+    }
+    budget(&a, provider).map_err(bad)?;
+    let content = json!([
+        {"type":"text","text":providers::redact(&a, input.context)},
+        {"type":"image_url","image_url":{"url":input.screenshot}}
+    ]);
+    let result = providers::request_vision(
+        &a,
+        provider,
+        &url,
+        config,
+        providers::redact(&a, input.instruction),
+        content,
+        input.final_report,
+    )
+    .await
+    .map_err(bad)?;
+    if !external_is_running(&a, id)? {
+        return Err(bad("External session stopped"));
+    }
+    Ok(Json(json!({"output": providers::redact(&a, result)})))
+}
+
+fn external_is_running(a: &App, id: i64) -> ResultApi<bool> {
+    a.db.lock()
+        .map_err(internal)?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND status='external_running')",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(internal)
 }

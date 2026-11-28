@@ -3,7 +3,7 @@ import json, os, pathlib, subprocess, sys, tempfile
 from mcp_bridge import Client, SECRET_NAMES
 from agent_playtest import run as playtest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-CONFIG=ROOT/'config'/'mcp.json'
+CONFIG=pathlib.Path(os.environ.get('AE_MCP_CONFIG',ROOT/'config'/'mcp.json'))
 DATA=pathlib.Path(os.environ.get('NEXUS_DATA','data')).resolve()
 SAFE_ENV={k:v for k,v in os.environ.items() if k.upper() not in SECRET_NAMES|{'AE_LOCAL_API_KEY','ROBLOX_API_KEY'}}
 

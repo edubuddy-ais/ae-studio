@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Provider {
     Gemini,
     Groq,
@@ -124,6 +124,8 @@ impl Provider {
 pub struct Check {
     provider: Option<String>,
     key: Option<String>,
+    #[serde(default)]
+    authorize_configuration: bool,
 }
 
 pub async fn check(
@@ -154,11 +156,12 @@ pub async fn check(
     };
     let key = key
         .map(str::to_owned)
+        .or_else(|| configured(&a, provider.name()).map(|c| c.key))
         .or_else(|| env::var(provider.variable()).ok())
         .filter(|key| (12..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or_else(|| bad("No valid API key for this provider"))?;
     usage_policy::reserve(&a,provider.name(),false).map_err(bad)?;
-    let mut response = provider
+    let response = provider
         .request(&a.client, &key)?
         .timeout(Duration::from_secs(12))
         .send()
@@ -170,19 +173,7 @@ pub async fn check(
             response.status().as_u16()
         )));
     }
-    let mut payload = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| bad("Could not read model discovery"))?
-    {
-        if payload.len() + chunk.len() > 1024 * 1024 {
-            return Err(bad("Model discovery response exceeded 1 MiB"));
-        }
-        payload.extend_from_slice(&chunk);
-    }
-    let decoded: Value =
-        serde_json::from_slice(&payload).map_err(|_| bad("Invalid model discovery response"))?;
+    let decoded = json_response(response, 1024 * 1024).await.map_err(bad)?;
     let mut models = provider.models(&decoded)?;
     models.retain(|id| !id.contains(&key));
     let partial = models.len() > 100
@@ -190,9 +181,240 @@ pub async fn check(
             .as_str()
             .is_some_and(|p| !p.is_empty());
     models.truncate(100);
+    let mut result = json!({"provider":provider.name(),"models":models,"partial":partial});
+    if input.authorize_configuration && !models.is_empty() {
+        let nonce = new_key();
+        let mut connections = a.connections.lock().map_err(internal)?;
+        connections
+            .discovery
+            .retain(|_, item| item.checked_at.elapsed() < Duration::from_secs(300));
+        connections.discovery.insert(
+            provider,
+            Discovery {
+                nonce: nonce.clone(),
+                key,
+                models,
+                checked_at: std::time::Instant::now(),
+                owner: requester(&headers),
+            },
+        );
+        result["discovery"] = json!(nonce);
+    }
+    Ok(Json(result))
+}
+
+#[derive(Clone)]
+pub struct ConnectionConfig {
+    pub key: String,
+    pub model: String,
+}
+
+struct Discovery {
+    nonce: String,
+    key: String,
+    models: Vec<String>,
+    checked_at: std::time::Instant,
+    owner: String,
+}
+
+#[derive(Default)]
+pub struct Connections {
+    active: std::collections::HashMap<Provider, ConnectionConfig>,
+    discovery: std::collections::HashMap<Provider, Discovery>,
+    reviewer: Option<Provider>,
+}
+
+impl Connections {
+    pub fn load(db: &Connection) -> rusqlite::Result<Self> {
+        #[cfg(not(windows))]
+        {
+            let _ = db;
+            Ok(Self::default())
+        }
+        #[cfg(windows)]
+        {
+            let mut connections = Self::default();
+            let mut stmt =
+                db.prepare("SELECT provider, model, secret FROM provider_connections")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if let (Ok(provider), Ok(key)) = (
+                    Provider::named(&row.get::<_, String>(0)?),
+                    crate::secrets::unprotect(&row.get::<_, Vec<u8>>(2)?)
+                        .and_then(|data| String::from_utf8(data).map_err(std::io::Error::other)),
+                ) {
+                    connections.active.insert(
+                        provider,
+                        ConnectionConfig {
+                            key,
+                            model: row.get(1)?,
+                        },
+                    );
+                }
+            }
+            let reviewer: Option<String> = db
+                .query_row(
+                    "SELECT value FROM settings WHERE name='reviewer_connection'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            connections.reviewer = reviewer
+                .as_deref()
+                .and_then(|name| Provider::named(name).ok());
+            Ok(connections)
+        }
+    }
+}
+
+pub fn configured(a: &App, name: &str) -> Option<ConnectionConfig> {
+    let provider = Provider::named(name).ok()?;
+    a.connections.lock().ok()?.active.get(&provider).cloned()
+}
+
+// A configured reviewer is explicit. If its encrypted credential is unavailable, the
+// caller receives the selected route with no key and fails closed.
+pub fn selected_reviewer(a: &App) -> Option<(&'static str, Option<ConnectionConfig>)> {
+    let connections = a.connections.lock().ok()?;
+    let provider = connections.reviewer?;
+    Some((provider.name(), connections.active.get(&provider).cloned()))
+}
+
+fn requester(headers: &HeaderMap) -> String {
+    hash(
+        headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default(),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct Activate {
+    provider: String,
+    model: String,
+    discovery: String,
+    #[serde(default)]
+    confirm_free: bool,
+}
+
+pub async fn activate(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<Activate>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &headers)?;
+    if a.mock {
+        return Err(bad("Configuring inference requires a live session"));
+    }
+    let provider = Provider::named(&input.provider)?;
+    if provider != Provider::Gemini && !input.confirm_free {
+        return Err(bad(
+            "Confirm the selected reviewer model and account are free-only",
+        ));
+    }
+    if provider == Provider::Gemini && !valid_gemini_model(&input.model) {
+        return Err(bad("Select a Gemini generation model"));
+    }
+    let mut connections = a.connections.lock().map_err(internal)?;
+    let staged = connections
+        .discovery
+        .get(&provider)
+        .filter(|staged| {
+            staged.owner == requester(&headers)
+                && staged.nonce == input.discovery
+                && staged.checked_at.elapsed() < Duration::from_secs(300)
+                && staged.models.contains(&input.model)
+        })
+        .ok_or_else(|| bad("Select a model from a current connection check"))?;
+    let config = ConnectionConfig {
+        key: staged.key.clone(),
+        model: input.model.clone(),
+    };
+    #[cfg(windows)]
+    {
+        let ciphertext = crate::secrets::protect(config.key.as_bytes()).map_err(internal)?;
+        let mut db = a.db.lock().map_err(internal)?;
+        let tx = db.transaction().map_err(internal)?;
+        tx.execute(
+            "INSERT INTO provider_connections(provider,model,secret) VALUES(?1,?2,?3)
+             ON CONFLICT(provider) DO UPDATE SET model=excluded.model,secret=excluded.secret",
+            params![provider.name(), input.model, ciphertext],
+        )
+        .map_err(internal)?;
+        if provider != Provider::Gemini {
+            tx.execute(
+                "INSERT INTO settings(name,value) VALUES('reviewer_connection',?1)
+                 ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                [provider.name()],
+            )
+            .map_err(internal)?;
+        }
+        tx.commit().map_err(internal)?;
+    }
+    connections.discovery.remove(&provider);
+    connections.active.insert(provider, config);
+    if provider != Provider::Gemini {
+        connections.reviewer = Some(provider);
+    }
     Ok(Json(
-        json!({"provider":provider.name(),"models":models,"partial":partial}),
+        json!({"provider":provider.name(),"model":input.model,"persistent":cfg!(windows)}),
     ))
+}
+
+pub async fn disconnect(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &headers)?;
+    if a.mock {
+        return Err(bad("Connection changes require a live session"));
+    }
+    let provider = Provider::named(&name)?;
+    let mut connections = a.connections.lock().map_err(internal)?;
+    #[cfg(windows)]
+    a.db.lock()
+        .map_err(internal)?
+        .execute(
+            "DELETE FROM provider_connections WHERE provider=?1",
+            [provider.name()],
+        )
+        .map_err(internal)?;
+    connections.active.remove(&provider);
+    connections.discovery.remove(&provider);
+    Ok(Json(
+        json!({"provider":provider.name(),"disconnected":true}),
+    ))
+}
+
+pub fn redact(a: &App, mut text: String) -> String {
+    if let Ok(connections) = a.connections.lock() {
+        for key in connections
+            .active
+            .values()
+            .map(|entry| &entry.key)
+            .chain(connections.discovery.values().map(|entry| &entry.key))
+        {
+            text = text.replace(key, "[REDACTED]");
+        }
+    }
+    workflow::redact(&text)
+}
+
+pub async fn json_response(mut response: reqwest::Response, limit: usize) -> Result<Value, String> {
+    let mut payload = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Could not read the provider response")?
+    {
+        if payload.len().saturating_add(chunk.len()) > limit {
+            return Err("Provider response exceeded the size limit".into());
+        }
+        payload.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&payload).map_err(|_| "Invalid provider response".into())
 }
 
 #[cfg(test)]
@@ -227,4 +449,229 @@ mod tests {
             ["gemini-2.5-flash"]
         );
     }
+}
+
+pub fn cli_path(agent: &str) -> Result<std::ffi::OsString, String> {
+    let setting = match agent {
+        "claude" => "NEXUS_CLAUDE_EXE",
+        "codex" => "NEXUS_CODEX_EXE",
+        _ => return Err("Select Claude or Codex".into()),
+    };
+    Ok(env::var_os(setting).unwrap_or_else(|| agent.into()))
+}
+
+pub fn cli_enabled(a: &App, agent: &str) -> bool {
+    if env::var("NEXUS_ENABLE_CLI").ok().as_deref() == Some("1") {
+        return true;
+    }
+    a.db.lock().ok().is_some_and(|db| {
+        db.query_row(
+            "SELECT value='1' FROM settings WHERE name=?1",
+            [format!("cli_{agent}_enabled")],
+            |row| row.get(0),
+        )
+        .unwrap_or(false)
+    })
+}
+
+pub async fn enable_cli(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(agent): Path<String>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &headers)?;
+    if a.mock {
+        return Err(bad("CLI connections require a live session"));
+    }
+    let mut command = Command::new(cli_path(&agent).map_err(bad)?);
+    command
+        .args(if agent == "claude" {
+            ["auth", "status"]
+        } else {
+            ["login", "status"]
+        })
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    clean_cli_env(&mut command);
+    let status = tokio::time::timeout(Duration::from_secs(12), command.status())
+        .await
+        .map_err(|_| bad("The CLI sign-in check timed out"))?
+        .map_err(|_| bad("Install the official CLI and sign in first"))?;
+    if !status.success() {
+        return Err(bad("The CLI did not confirm sign-in"));
+    }
+    a.db.lock().map_err(internal)?.execute(
+        "INSERT INTO settings(name,value) VALUES(?1,'1') ON CONFLICT(name) DO UPDATE SET value='1'",
+        [format!("cli_{agent}_enabled")],
+    ).map_err(internal)?;
+    Ok(Json(json!({"agent":agent,"enabled":true})))
+}
+
+pub fn clean_cli_env(command: &mut Command) {
+    for key in [
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "FREELLMAPI_API_KEY",
+        "GROQ_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "AE_LOCAL_API_KEY",
+        "ROBLOX_API_KEY",
+        "TAVILY_API_KEY",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+    ] {
+        command.env_remove(key);
+    }
+}
+
+pub fn vision_route(a: &App) -> Result<(&'static str, String, ConnectionConfig), String> {
+    let (name, managed) = selected_reviewer(a)
+        .map(|(name, selected)| {
+            selected
+                .map(|profile| (name.to_string(), Some(profile)))
+                .ok_or("Selected reviewer is disconnected")
+        })
+        .unwrap_or_else(|| {
+            Ok((
+                env::var("NEXUS_REVIEWER_ROUTE").unwrap_or_else(|_| "freellmapi".into()),
+                None,
+            ))
+        })?;
+    match name.as_str() {
+        "freellmapi" => {
+            let (url, config) = match managed {
+                Some(c) => (
+                    format!("http://127.0.0.1:{}/v1/chat/completions", gateway_port()?),
+                    c,
+                ),
+                None => {
+                    let (url, key, _) = free_config()?;
+                    let model = env::var("AE_FREELLMAPI_VISION_MODEL")
+                        .map_err(|_| "Select a vision-capable gateway model")?;
+                    (url, ConnectionConfig { key, model })
+                }
+            };
+            Ok(("freellmapi", url, config))
+        }
+        "groq" => {
+            let config = match managed {
+                Some(c) => c,
+                None => ConnectionConfig {
+                    key: groq_config()?,
+                    model: env::var("AE_GROQ_VISION_MODEL")
+                        .map_err(|_| "Select a vision-capable Groq model")?,
+                },
+            };
+            Ok((
+                "groq",
+                "https://api.groq.com/openai/v1/chat/completions".into(),
+                config,
+            ))
+        }
+        _ => Err("Select an explicitly free reviewer route".into()),
+    }
+}
+
+pub async fn request_vision(
+    a: &App,
+    provider: &str,
+    url: &str,
+    config: ConnectionConfig,
+    instruction: String,
+    content: Value,
+    final_report: bool,
+) -> Result<String, String> {
+    let local;
+    let client = if provider == "freellmapi" {
+        local = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "Cannot initialize local gateway connection")?;
+        &local
+    } else {
+        &a.client
+    };
+    let mut payload = json!({"model":config.model,"messages":[
+        {"role":"system","content":instruction},{"role":"user","content":content}
+    ],"stream":false});
+    let token_field = if provider == "groq" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    payload[token_field] = json!(if final_report { 1000 } else { 500 });
+    let response = client
+        .post(url)
+        .bearer_auth(config.key)
+        .timeout(Duration::from_secs(60))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|_| "Cannot reach the selected vision route")?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Reviewer HTTP {}. Verify that the selected model supports images.",
+            response.status().as_u16()
+        ));
+    }
+    let data = json_response(response, 256 * 1024).await?;
+    data.pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .map(|s| chars(s, 8000))
+        .ok_or_else(|| "Reviewer returned no text".into())
+}
+
+pub async fn run_cli(mut command: Command, prompt: String) -> Result<String, String> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const MAX_OUTPUT: u64 = 64 * 1024;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Cannot start the official CLI")?;
+    let mut stdin = child.stdin.take().ok_or("Cannot open CLI input")?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("Cannot open CLI output")?
+        .take(MAX_OUTPUT + 1);
+    tokio::time::timeout(Duration::from_secs(180), async {
+        let write = async move {
+            stdin.write_all(prompt.as_bytes()).await?;
+            stdin.shutdown().await
+        };
+        let read = async move {
+            let mut output = Vec::new();
+            stdout.read_to_end(&mut output).await?;
+            Ok::<_, std::io::Error>(output)
+        };
+        let (_, output) =
+            tokio::try_join!(write, read).map_err(|_| "CLI could not process the task")?;
+        if output.len() > MAX_OUTPUT as usize {
+            return Err("CLI output exceeded the size limit".into());
+        }
+        if !child
+            .wait()
+            .await
+            .map_err(|_| "Cannot read CLI exit status")?
+            .success()
+        {
+            return Err("CLI exited unsuccessfully. Check its official authentication.".into());
+        }
+        let output = String::from_utf8_lossy(&output);
+        if output.trim().is_empty() {
+            return Err("CLI returned no task output".into());
+        }
+        Ok(chars(&output, 16_000))
+    })
+    .await
+    .map_err(|_| "CLI request timed out")?
 }
