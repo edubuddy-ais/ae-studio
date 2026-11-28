@@ -25,6 +25,7 @@ fn validate_step(s: &Step) -> bool {
     AGENTS.iter().any(|(i, _, _)| *i == s.agent.as_str())
         && !s.prompt.trim().is_empty()
         && s.prompt.len() <= 24000
+        && (!light_worker(&s.agent) || s.prompt.len() <= 8000)
         && s.skills.len() <= 4
         && s.skills.iter().all(|s| valid_id(s))
         && s.resources.len() <= 12
@@ -423,8 +424,7 @@ pub async fn followup(
     Json(f): Json<Followup>,
 ) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
-    if tester(&f.agent)
-        || !AGENTS.iter().any(|(i, _, _)| *i == f.agent.as_str())
+    if !AGENTS.iter().any(|(i, role, _)| *i == f.agent.as_str() && *role == "lead")
         || f.prompt.trim().is_empty()
         || f.prompt.len() > 12000
         || f.skills.len() > 4

@@ -42,7 +42,7 @@ pub async fn draft(
     {
         return Err(bad("Select a lead and describe the feature"));
     }
-    let prompt=format!("Create a dependency-ordered workflow for this user request. Return ONLY a JSON object matching {{\"title\":\"...\",\"steps\":[{{\"agent\":\"claude\",\"prompt\":\"precise work and acceptance criteria\",\"skills\":[],\"depends_on\":[],\"resources\":[\"models/weapon.blend\"]}}]}}. Agents: claude for modeling and design, codex for code, gemini for UI and references. One owner per step, at most 12 steps, dependencies are earlier zero-based indexes. No edits; owner must review the plan before it runs. Keep steps distinct, include review and tests as appropriate, do not claim execution. Request:\n{}",d.prompt);
+    let prompt=format!("Create a dependency-ordered workflow for this user request. Return ONLY a JSON object matching {{\"title\":\"...\",\"steps\":[{{\"agent\":\"claude\",\"prompt\":\"precise work and acceptance criteria\",\"skills\":[],\"depends_on\":[],\"resources\":[\"models/weapon.blend\"]}}]}}. Agents: claude for modeling and design, codex for code, gemini for UI and references. freellmapi-light for small text-only summaries, log triage, short snippet review and checklists (only when configured); use a lead for substantive implementation. One owner per step, at most 12 steps, dependencies are earlier zero-based indexes. No edits; owner must review the plan before it runs. Keep steps distinct, include review and tests as appropriate, do not claim execution. Request:\n{}",d.prompt);
     let id = enqueue(
         &a,
         &NewTask {

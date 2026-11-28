@@ -105,7 +105,7 @@ pub async fn propose(
         .optional()
         .map_err(internal)?
         .ok_or_else(|| bad("Requires a completed lead task"))?;
-    if tester(&agent) {
+    if !AGENTS.iter().any(|(id, role, _)| *id == agent.as_str() && *role == "lead") {
         return Err(bad("Testers cannot propose file writes"));
     }
     db.execute(
