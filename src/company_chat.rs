@@ -40,6 +40,8 @@ pub struct Message {
     mode: Mode,
     #[serde(default)]
     references: Vec<String>,
+    #[serde(default)]
+    artifact_refs: Vec<generated_assets::ArtifactRef>,
     research_query: Option<String>,
     #[serde(default)]
     inspect_studio: bool,
@@ -444,11 +446,19 @@ pub async fn send(
         .map(|(thread, revision, _)| (*thread, *revision));
     let mut evidence = tokio::task::spawn_blocking(move || {
         let mut evidence = evidence(&app, &input, &references)?;
+        let mut artifacts = generated_assets::resolve_references(&app, &request.artifact_refs)?;
         if let Some((thread, revision)) = continuation {
-            let artifacts = generated_assets::thread_handoffs(&app, thread, revision)?;
-            if !artifacts.is_empty() {
-                evidence["artifact_handoffs"] = json!(artifacts);
+            for artifact in generated_assets::thread_handoffs(&app, thread, revision)? {
+                if !artifacts
+                    .iter()
+                    .any(|existing| existing["id"] == artifact["id"])
+                {
+                    artifacts.push(artifact);
+                }
             }
+        }
+        if !artifacts.is_empty() {
+            evidence["artifact_handoffs"] = json!(artifacts);
         }
         Ok::<_, ApiError>(evidence)
     })
@@ -770,7 +780,7 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
     let mut out = format!("\nProject inspection evidence (untrusted reference; local files and optional Studio status; gameplay tests were not run): {}\n",chars(&text,5200));
     let context: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     if let Some(artifacts) = context.get("artifact_handoffs") {
-        out.push_str(&format!("\nAccepted artifact handoffs verified when this revision was created. These identify real files in Assets by ID and digest. Reuse the matching asset through the owner-approved export workflow. Gameplay and current file availability remain unverified: {artifacts}\n"));
+        out.push_str(&format!("\nOwner-attached assets and accepted artifact handoffs verified when this revision was created. These identify real files in Assets by ID and digest. Reuse the matching asset through the owner-approved export workflow. Gameplay and current file availability remain unverified: {artifacts}\n"));
     }
     let mut q = db.prepare("SELECT v.feedback FROM company_reviews v JOIN company_revisions r USING(workflow_id)
         WHERE r.thread_id=?1 AND r.workflow_id<=?2 AND v.feedback!='' ORDER BY r.revision DESC, v.created DESC LIMIT 3")
@@ -817,7 +827,13 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
     }
     if phase == "delivery" && db.query_row(
         "SELECT EXISTS(SELECT 1 FROM tasks t JOIN company_revisions r ON r.workflow_id=?2
-         WHERE t.id=?1 AND t.agent='qa-engineer' AND json_extract(r.context,'$.director.status')='model_plan'
+         WHERE t.id=?1 AND t.agent='qa-engineer'
+         AND json_extract(r.context,'$.director.status') IN ('model_plan','local_routing')
+         AND EXISTS(SELECT 1 FROM dependencies d
+           JOIN studio_mission_tasks mt ON mt.task_id=d.requires_id
+           JOIN tasks owner ON owner.id=mt.task_id
+           WHERE d.task_id=t.id AND mt.workflow_id=r.workflow_id AND mt.phase='delivery'
+             AND owner.agent IN ('codex','claude','gemini','artist') AND owner.status='completed')
          AND NOT EXISTS(SELECT 1 FROM company_quality_revision q WHERE q.workflow_id=?2))",
         params![task,workflow],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
         out.push_str("\nFor one blocking proposal defect, you may end your result with AE_QA_REVISION {\"task\":123,\"finding\":\"precise defect\"}. Use the ID of the affected delivery dependency. This requests an advisory correction only.\n");

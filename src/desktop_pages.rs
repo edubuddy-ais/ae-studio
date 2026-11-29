@@ -1464,6 +1464,9 @@ impl Studio {
             });
             if let Some(asset)=assets.as_array().into_iter().flatten().find(|a|a["id"].as_i64()==self.generated_selection){
                 ui.label(txt(asset,"source"));
+                if ui.button("Attach asset reference").clicked() {
+                    self.attach_generated_asset(asset);
+                }
                 if let Some(tex)=&self.generated_preview{ui.image((tex.id(),Vec2::splat(160.)));}
                 if asset["source"].as_str().is_some_and(|source| source.starts_with("model/"))
                     && ui.add_enabled(!self.tool_busy, egui::Button::new("Create model snapshot")).clicked()

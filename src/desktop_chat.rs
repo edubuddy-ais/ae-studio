@@ -11,6 +11,7 @@ pub(super) struct CompanyChat {
     submitted_message: Option<String>,
     mode: usize,
     references: Vec<String>,
+    artifacts: Vec<Value>,
     reference_draft: String,
     reference_error: Option<String>,
     inspect_studio: bool,
@@ -290,6 +291,26 @@ fn stage_label(value: &str) -> &str {
 }
 
 impl Studio {
+    pub(super) fn attach_generated_asset(&mut self, asset: &Value) {
+        if self
+            .chat
+            .artifacts
+            .iter()
+            .any(|item| item["id"] == asset["id"])
+        {
+            self.navigate(0);
+            return;
+        }
+        if self.chat.artifacts.len() >= 4 {
+            self.notice = "Attach at most four generated assets".into();
+            return;
+        }
+        self.chat
+            .artifacts
+            .push(json!({"id":asset["id"],"source":asset["source"],"digest":asset["digest"]}));
+        self.navigate(0);
+    }
+
     pub(super) fn refresh_chat(&mut self) {
         self.send("company_threads", "/v1/company/chat", None);
         if let Some(thread) = self.chat.thread {
@@ -354,6 +375,7 @@ impl Studio {
         self.chat.draft_due = Some(Instant::now());
         self.chat.save_draft(true);
         self.chat.references.clear();
+        self.chat.artifacts.clear();
         self.chat.reference_draft.clear();
         self.chat.reference_error = None;
         self.chat.analyze_images = false;
@@ -484,6 +506,26 @@ impl Studio {
             ));
         }
         self.composer_references(body);
+        if !self.chat.artifacts.is_empty() {
+            let mut remove = None;
+            body.horizontal_wrapped(|ui| {
+                for (index, artifact) in self.chat.artifacts.iter().enumerate() {
+                    if ui
+                        .small_button(format!(
+                            "{} ×",
+                            file_label(artifact["source"].as_str().unwrap_or_default())
+                        ))
+                        .on_hover_text("Remove generated asset attachment")
+                        .clicked()
+                    {
+                        remove = Some(index);
+                    }
+                }
+            });
+            if let Some(index) = remove {
+                self.chat.artifacts.remove(index);
+            }
+        }
         let ready = count <= chat_limits::MAX_CHAT_CHARS
             && !self.chat.message.trim().is_empty()
             && self.pending == 0
@@ -555,7 +597,7 @@ impl Studio {
             self.send("company_message", "/v1/company/chat", Some(json!({
                 "instruction":self.chat.message,"mode":mode,
                 "thread":self.chat.thread,"expected_revision":current.then(|| detail["revision"].as_i64()).flatten(),
-                "references":self.chat.references,"research_query":(!query.is_empty()).then_some(query),
+                "references":self.chat.references,"artifact_refs":self.chat.artifacts.iter().map(|a| json!({"id":a["id"],"digest":a["digest"]})).collect::<Vec<_>>(),"research_query":(!query.is_empty()).then_some(query),
                 "inspect_studio":self.chat.inspect_studio,"analyze_images":self.chat.analyze_images,"propose_script":self.chat.propose_script
             })));
         }

@@ -214,3 +214,11 @@ Native Linux clipboard tests pasted 10,000 and 20,000 characters and verified th
 - Vault retrieval now expands a small curated set of Roblox terms, such as rigging and armature or cooldown and debounce. Direct matches carry more weight. Expansion uses the existing index, overflow checks and verified-note priority. It runs locally without an embedding model. Full semantic indexing and employee-specific learning remain open.
 - Installer and packaging work were outside this phase. A live Studio or Ropilot session is still required to verify katana insertion, actual gameplay and runtime correction. The standalone Luau and Blender paths can be tested independently.
 - Linux passed 37 Rust tests. All three HTTP suites passed, including the operations suite with real Blender and Luau. In a disposable workspace the katana follow-up inherited the verified Blender GLB receipt and exported a byte-identical copy. Model responses, Studio playtest transport and flame-katana planning used fixtures. No full Roblox acceptance run was recorded.
+
+## Cross-mission asset references and QA correction prompts
+
+Assets can attach a generated asset reference to the active Company draft, including a new conversation. The backend verifies the project, asset ID, digest and actual bytes before creating the revision. The reference gives employees the stable artifact ID for the existing approval and export workflow. Duplicate, stale and modified references are rejected.
+
+Locally routed QA tasks now receive the bounded correction instruction when they have a completed implementation dependency. The integration fixture requires that instruction before requesting the correction. The existing one-correction limit and release recheck dependency still apply.
+
+Linux passed 37 Rust tests and all three HTTP suites. The operations suite used real Blender and Luau. A separate mission received the digest of an owner-selected real GLB, and stale, modified and duplicate references were rejected. The QA correction and release recheck passed with fixture model responses. No live Studio gameplay was verified.

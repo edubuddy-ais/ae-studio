@@ -77,21 +77,7 @@ pub(crate) fn thread_handoffs(a: &App, thread: i64, revision: i64) -> ResultApi<
         if seen.contains(&task) {
             continue;
         }
-        let Ok(path) = roblox_upload::path(a, &source) else {
-            continue;
-        };
-        let Ok(file) = fs::File::open(path) else {
-            continue;
-        };
-        let mut bytes = Vec::new();
-        if file
-            .take(8 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() > 8 * 1024 * 1024
-            || bytes.len() as i64 != size
-            || hex::encode(Sha256::digest(&bytes)) != digest
-        {
+        if !verified_bytes(a, &source, &digest).is_ok_and(|bytes| bytes.len() as i64 == size) {
             continue;
         }
         seen.insert(task);
@@ -100,6 +86,79 @@ pub(crate) fn thread_handoffs(a: &App, thread: i64, revision: i64) -> ResultApi<
         );
     }
     Ok(verified)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArtifactRef {
+    id: i64,
+    digest: String,
+}
+
+fn verified_bytes(a: &App, source: &str, digest: &str) -> ResultApi<Vec<u8>> {
+    let path = roblox_upload::path(a, source)?;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(internal)?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(internal)?;
+    if bytes.len() > 8 * 1024 * 1024 || hex::encode(Sha256::digest(&bytes)) != digest {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Generated asset changed".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn resolve_references(a: &App, refs: &[ArtifactRef]) -> ResultApi<Vec<Value>> {
+    if refs.len() > 4 {
+        return Err(bad("Attach at most four generated assets"));
+    }
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let project = workspace(a)?;
+    let mut seen = std::collections::HashSet::new();
+    let receipts = {
+        let db = a.db.lock().map_err(internal)?;
+        let mut q = db.prepare(
+            "SELECT source,owner,origin FROM generated_assets WHERE project=?1 AND id=?2 AND digest=?3"
+        ).map_err(internal)?;
+        refs.iter()
+            .map(|reference| {
+                if !seen.insert(reference.id) {
+                    return Err(bad("Attach each generated asset only once"));
+                }
+                q.query_row(params![project, reference.id, reference.digest], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .optional()
+                .map_err(internal)?
+                .ok_or_else(|| {
+                    ApiError(
+                        StatusCode::CONFLICT,
+                        "The generated asset receipt is stale or belongs to another project".into(),
+                    )
+                })
+            })
+            .collect::<ResultApi<Vec<_>>>()?
+    };
+    refs.iter()
+        .zip(receipts)
+        .map(|(reference, (source, owner, origin))| {
+            let bytes = verified_bytes(a, &source, &reference.digest)?;
+            Ok(
+                json!({"id":reference.id,"source":source,"owner":owner,"origin":origin,
+            "digest":reference.digest,"bytes":bytes.len(),"owner_attached":true}),
+            )
+        })
+        .collect()
 }
 
 pub async fn export(
@@ -121,15 +180,7 @@ pub async fn export(
         .map_err(internal)?
         .ok_or_else(|| bad("Review the current generated asset"))?;
     let path = roblox_upload::path(&a, &source)?;
-    let mut bytes = Vec::new();
-    fs::File::open(&path)
-        .map_err(internal)?
-        .take(8 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(internal)?;
-    if bytes.len() > 8 * 1024 * 1024 || hex::encode(Sha256::digest(&bytes)) != request.digest {
-        return Err(bad("Generated asset changed"));
-    }
+    let bytes = verified_bytes(&a, &source, &request.digest)?;
     reusable::copy_new(
         &a,
         &request,

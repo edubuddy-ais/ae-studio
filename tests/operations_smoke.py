@@ -84,7 +84,8 @@ def fixture_gateway():
                     "context":"Resource scope","deliverable":"Additional advice","estimated_requests":1})
             if (isinstance(raw, str) and raw.startswith("Role: qa-engineer.")
                     and any(marker in raw for marker in ("DirectorParallelFixture", "LocalQaFixture"))
-                    and "Review the supplied implementation" in prompt):
+                    and "Review the supplied implementation" in prompt
+                    and "For one blocking proposal defect" in raw):
                 import re
                 prior = re.search(r"\nartist task (\d+):", raw)
                 if prior:
@@ -847,7 +848,24 @@ def main():
                 import hashlib
                 assert hashlib.sha256(copied.read_bytes()).hexdigest() == handed[0]["digest"]
                 req(f"/v1/company/chat/{follow['thread']}/control", {"expected_revision":2, "command":"stop"})
+                req("/v1/company/chat", {"instruction":"Reject a changed katana render","mode":"review",
+                    "artifact_refs":[{"id":asset["id"],"digest":asset["digest"]}]}, status=409)
+                ref = {"id":handed[0]["id"],"digest":handed[0]["digest"]}
+                req("/v1/company/chat", {"instruction":"Reject a mismatched receipt","mode":"review",
+                    "artifact_refs":[dict(ref,digest="stale")]}, status=409)
+                req("/v1/company/chat", {"instruction":"Reject duplicate references","mode":"review",
+                    "artifact_refs":[ref,ref]}, status=400)
+                attached = req("/v1/company/chat", {"instruction":"Review an existing render in a new mission",
+                    "mode":"review","artifact_refs":[ref]}, status=202)
+                assert attached["thread"] != follow["thread"]
+                attached_path = f"/v1/company/chat/{attached['thread']}"
+                captured = req(attached_path)["context"]["artifact_handoffs"]
+                assert captured[0]["owner_attached"] and captured[0]["digest"] == ref["digest"]
                 req("/v1/queue/pause", {"paused": False})
+                wait_until(req, attached_path, lambda state: state["plan_ready"])
+                assert captured[0]["digest"] in sent[-1]["messages"][-1]["content"]
+                req(attached_path+"/control", {"expected_revision":1, "command":"stop"})
+                print("A separate company mission received the owner-selected real GLB receipt; bad and duplicate references were rejected")
                 print("Company follow-up inherited only the verified Blender artifact and exported its exact bytes")
                 print("Real Blender exported a custom katana mesh with an R6 skin and slash animation. GLB reuse required matching bytes.")
 
