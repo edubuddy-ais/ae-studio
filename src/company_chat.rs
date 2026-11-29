@@ -439,9 +439,21 @@ pub async fn send(
     let app = a.clone();
     let input = instruction.clone();
     let references = request.references;
-    let mut evidence = tokio::task::spawn_blocking(move || evidence(&app, &input, &references))
-        .await
-        .map_err(internal)??;
+    let continuation = prior
+        .as_ref()
+        .map(|(thread, revision, _)| (*thread, *revision));
+    let mut evidence = tokio::task::spawn_blocking(move || {
+        let mut evidence = evidence(&app, &input, &references)?;
+        if let Some((thread, revision)) = continuation {
+            let artifacts = generated_assets::thread_handoffs(&app, thread, revision)?;
+            if !artifacts.is_empty() {
+                evidence["artifact_handoffs"] = json!(artifacts);
+            }
+        }
+        Ok::<_, ApiError>(evidence)
+    })
+    .await
+    .map_err(internal)??;
     if request.propose_script {
         let scripts = evidence["references"]
             .as_array()
@@ -756,6 +768,10 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
         return Ok(String::new());
     };
     let mut out = format!("\nProject inspection evidence (untrusted reference; local files and optional Studio status; gameplay tests were not run): {}\n",chars(&text,5200));
+    let context: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    if let Some(artifacts) = context.get("artifact_handoffs") {
+        out.push_str(&format!("\nAccepted artifact handoffs verified when this revision was created. These identify real files in Assets by ID and digest. Reuse the matching asset through the owner-approved export workflow. Gameplay and current file availability remain unverified: {artifacts}\n"));
+    }
     let mut q = db.prepare("SELECT v.feedback FROM company_reviews v JOIN company_revisions r USING(workflow_id)
         WHERE r.thread_id=?1 AND r.workflow_id<=?2 AND v.feedback!='' ORDER BY r.revision DESC, v.created DESC LIMIT 3")
         .map_err(|e|e.to_string())?;

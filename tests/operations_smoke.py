@@ -562,9 +562,9 @@ def check_fire_sword_plan(req):
     req("/v1/queue/pause", {"paused": True})
     sent = req("/v1/company/chat", {
         "instruction": "Create a professional stylized flame katana for an R6 Roblox character with five unique "
-                       "abilities, custom models, fluid combat animations, layered flame VFX, synchronized sound "
+                       "abilities, custom models, fluid animations, layered flame VFX, synchronized sound "
                        "effects and optimized combat scripts. Integrate everything into Roblox Studio and test "
-                       "the completed weapon."
+                       "the completed weapon and correct discovered problems."
     }, status=202)
     path = f"/v1/company/chat/{sent['thread']}"
     detail = req(path)
@@ -836,6 +836,19 @@ def main():
                                       timeout=10).returncode != 0
                 replaced = req(route, {"revision":recipe["revision"]})
                 assert not replaced["reused"] and replaced["source"] != model["source"], replaced
+                req("/v1/queue/pause", {"paused": True})
+                follow = req("/v1/company/chat", {"thread":mission["thread"],"expected_revision":1,
+                    "instruction":"Review the accepted katana render","mode":"review"},status=202)
+                handed = req(f"/v1/company/chat/{follow['thread']}")["context"]["artifact_handoffs"]
+                assert len(handed) == 1 and handed[0]["source"] == replaced["source"], handed
+                copied = folder / "project" / "HandoffKatana.glb"
+                req(f"/v1/library/generated/{handed[0]['id']}/export",
+                    {"digest":handed[0]["digest"],"destination":copied.name})
+                import hashlib
+                assert hashlib.sha256(copied.read_bytes()).hexdigest() == handed[0]["digest"]
+                req(f"/v1/company/chat/{follow['thread']}/control", {"expected_revision":2, "command":"stop"})
+                req("/v1/queue/pause", {"paused": False})
+                print("Company follow-up inherited only the verified Blender artifact and exported its exact bytes")
                 print("Real Blender exported a custom katana mesh with an R6 skin and slash animation. GLB reuse required matching bytes.")
 
             check_local_qa_correction(req, sent)

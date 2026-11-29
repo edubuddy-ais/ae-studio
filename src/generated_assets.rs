@@ -36,6 +36,72 @@ pub async fn list(State(a): State<App>, headers: HeaderMap) -> ResultApi<Json<Va
     Ok(Json(json!(out)))
 }
 
+/// Artifacts from CEO-accepted deliveries in this conversation only.
+pub(crate) fn thread_handoffs(a: &App, thread: i64, revision: i64) -> ResultApi<Vec<Value>> {
+    let project = workspace(a)?;
+    let candidates = {
+        let db = a.db.lock().map_err(internal)?;
+        let mut query = db
+            .prepare(
+                "SELECT g.id,g.source,g.owner,g.origin,g.digest,g.bytes
+             FROM generated_assets g JOIN studio_mission_tasks mt ON mt.task_id=g.origin
+             JOIN tasks t ON t.id=mt.task_id AND t.agent=g.owner
+             JOIN company_revisions r USING(workflow_id)
+             JOIN company_reviews review ON review.workflow_id=r.workflow_id
+             WHERE g.project=?1 AND r.thread_id=?2 AND r.revision<=?3 AND mt.phase='delivery'
+               AND review.phase='delivery' AND review.decision='approve'
+               AND ((g.owner='claude' AND g.source LIKE 'model/%')
+                    OR (g.owner='artist' AND g.source LIKE 'art/%'))
+             ORDER BY g.id DESC LIMIT 8",
+            )
+            .map_err(internal)?;
+        let rows = query
+            .query_map(params![project, thread, revision], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(internal)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(internal)?;
+        rows
+    };
+    let mut verified = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (id, source, owner, task, digest, size) in candidates {
+        if seen.contains(&task) {
+            continue;
+        }
+        let Ok(path) = roblox_upload::path(a, &source) else {
+            continue;
+        };
+        let Ok(file) = fs::File::open(path) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() > 8 * 1024 * 1024
+            || bytes.len() as i64 != size
+            || hex::encode(Sha256::digest(&bytes)) != digest
+        {
+            continue;
+        }
+        seen.insert(task);
+        verified.push(
+            json!({"id":id,"source":source,"owner":owner,"task":task,"digest":digest,"bytes":size}),
+        );
+    }
+    Ok(verified)
+}
+
 pub async fn export(
     State(a): State<App>,
     headers: HeaderMap,

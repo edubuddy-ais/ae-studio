@@ -887,6 +887,27 @@ impl Studio {
             }
         }
         let context = &detail["context"];
+        if let Some(artifacts) = context["artifact_handoffs"].as_array() {
+            ui.collapsing("Artifacts from accepted deliveries", |ui| {
+                for artifact in artifacts {
+                    let source = txt(artifact, "source");
+                    ui.label(format!(
+                        "{} · {}",
+                        agent_label(artifact["owner"].as_str().unwrap_or("")),
+                        file_label(&source)
+                    ));
+                    if let Some(id) = artifact["id"].as_i64() {
+                        if ui.button(format!("Open asset #{id}")).clicked() {
+                            self.generated_selection = Some(id);
+                            self.generated_preview = None;
+                            self.generated_destination = file_label(&source).into();
+                            self.navigate(6);
+                        }
+                    }
+                }
+            });
+        }
+
         match context["director"]["status"].as_str() {
             Some("model_plan") => {
                 ui.label(skin::subtle("Project Director · Model plan validated"));
