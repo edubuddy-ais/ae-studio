@@ -48,6 +48,49 @@ pub(crate) fn retrieve(a: &App, agent: &str) -> Result<Handbook, String> {
     {
         return Err("Academy folder must be relative to the vault".into());
     }
+    if let Some(handbook) = read_from(a, &root, &folder, agent)? {
+        return Ok(handbook);
+    }
+    let mut imported = None;
+    for entry in fs::read_dir(&root)
+        .map_err(|_| "Cannot read Academy vault")?
+        .flatten()
+    {
+        let name = entry.file_name();
+        let is_import = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("Imported-"))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !is_import || !entry.file_type().is_ok_and(|file| file.is_dir()) {
+            continue;
+        }
+        if let Some(handbook) = read_from(a, &root, &PathBuf::from(name).join(&folder), agent)? {
+            if imported
+                .as_ref()
+                .is_some_and(|previous: &Handbook| previous.revision != handbook.revision)
+            {
+                return Err("Several shared imports define this Academy handbook. Set AE_ACADEMY_FOLDER to the approved copy.".into());
+            }
+            if imported
+                .as_ref()
+                .is_none_or(|previous: &Handbook| previous.source > handbook.source)
+            {
+                imported = Some(handbook);
+            }
+        }
+    }
+    if let Some(handbook) = imported {
+        return Ok(handbook);
+    }
+    lookup(agent)
+}
+
+fn read_from(
+    a: &App,
+    root: &FsPath,
+    folder: &FsPath,
+    agent: &str,
+) -> Result<Option<Handbook>, String> {
     for subfolder in ["Handbooks", "Agent Handbooks", ""] {
         let relative = folder.join(subfolder).join(format!("{agent}.md"));
         let source = root.join(&relative);
@@ -62,14 +105,14 @@ pub(crate) fn retrieve(a: &App, agent: &str) -> Result<Handbook, String> {
         let content = read_small(&source, 128 * 1024)
             .filter(|s| !s.trim().is_empty())
             .ok_or("Academy handbook must be nonempty UTF-8 and at most 128 KiB")?;
-        return Ok(Handbook {
+        return Ok(Some(Handbook {
             agent: agent.into(),
             revision: hash(&content),
             text: chars(&providers::redact(a, content), 4800),
             source: relative.to_string_lossy().replace('\\', "/"),
-        });
+        }));
     }
-    lookup(agent)
+    Ok(None)
 }
 
 pub(crate) async fn get(

@@ -179,6 +179,67 @@ with tempfile.TemporaryDirectory() as td:
         code, other = req(chat,{'instruction':'Create a gamepass icon','mode':'solo'})
         assert code==202 and len(other['tasks'])==1
         assert req(f"{chat}/{other['thread']}")[1]['tasks'][0]['agent']=='artist'
+        import hashlib, io, zipfile
+        def stage_import(name, contents):
+            digest = hashlib.sha256(contents).hexdigest()
+            file_id = digest[:32]
+            folder = pathlib.Path(td) / "local-imports" / file_id
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(contents)
+            return dict(id=file_id, name=name, digest=digest, bytes=len(contents))
+        local = stage_import("private-reference.txt", b"DRZ_PRIVATE_EXCERPT")
+        for share in (False, True):
+            status, posted = req(chat, dict(instruction="Review the attached notes", imports=[local], share_imports=share))
+            assert status == 202, posted
+            context = req(f"{chat}/{posted['thread']}")[1]['context']
+            assert context['local_imports'] == [local]
+            assert ('DRZ_PRIVATE_EXCERPT' in json.dumps(context['approved_imports'])) == share
+            assert req(f"{chat}/{posted['thread']}/control", dict(expected_revision=1, command='stop'))[0] == 200
+        assert req(chat, dict(instruction="Review duplicate notes", imports=[local, local]))[0] == 400
+        large = stage_import("long.txt", (b"padding only\n" * 4500) + b"moonlit hitbox handoff")
+        status, posted = req(chat, dict(instruction="Review the moonlit hitbox", imports=[large], share_imports=True))
+        assert status == 202, posted
+        context = req(f"{chat}/{posted['thread']}")[1]['context']
+        assert "moonlit hitbox handoff" in context['approved_imports'][0]['excerpt']
+        assert req(f"{chat}/{posted['thread']}/control", dict(expected_revision=1, command='stop'))[0] == 200
+        twenty = [stage_import(f"reference-{i}.txt", f"Unique import {i}".encode()) for i in range(20)]
+        status, posted = req(chat, dict(instruction="Review the materials", imports=twenty))
+        assert status == 202, posted
+        assert req(f"{chat}/{posted['thread']}/control", dict(expected_revision=1, command='stop'))[0] == 200
+        assert req(chat, dict(instruction="Review the materials", imports=[*twenty, local]))[0] == 400
+        if shutil.which('ffmpeg'):
+            sound = pathlib.Path(audio['path']).read_bytes()
+            sound_receipt = stage_import("impact.wav", sound)
+            status, posted = req(chat, dict(instruction="Review the sound", imports=[sound_receipt], share_imports=True))
+            assert status == 202, posted
+            sound_task = req(f"{chat}/{posted['thread']}")[1]
+            assert "RMS" in sound_task['context']['approved_imports'][0]['excerpt']
+            assert "sfx-designer" in {task['agent'] for task in sound_task['tasks']}
+            assert req(f"{chat}/{posted['thread']}/control", dict(expected_revision=1, command='stop'))[0] == 200
+        save = '/v1/imports/save'
+        assert req(save, dict(receipt=local, destination="project"), token=None)[0] == 401
+        assert req(save, dict(receipt=local, destination="project"))[0] == 200
+        assert req(save, dict(receipt=local, destination="project"))[0] == 400
+        for path, expected in [('Guide/Workflow.md', 200), ('../escape.md', 400)]:
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as zipped:
+                zipped.writestr(path, '# Workflow')
+                zipped.writestr('Ae Studio Academy/Handbooks/claude.md', 'Imported Academy regression handbook')
+                zipped.writestr('.obsidian/plugins/script.js', 'throw new Error()')
+            receipt = stage_import('academy.zip', archive.getvalue())
+            assert req(save, dict(receipt=receipt, destination="vault"))[0] == 400
+            result = req(save, dict(receipt=receipt, destination="vault", allow_vault_retrieval=True))
+            assert result[0] == expected, result
+            extracted = req(save, dict(receipt=receipt, destination="extract"))
+            assert extracted[0] == expected, extracted
+            if expected == 200:
+                assert (pathlib.Path(td)/'project'/extracted[1]['path']/path).read_text(encoding='utf-8') == '# Workflow'
+                imported = vault / f"Imported-{receipt['id']}"
+                assert (imported / path).read_text(encoding='utf-8') == '# Workflow'
+                assert not (imported / '.obsidian').exists()
+                academy = req('/v1/academy/claude')[1]
+                assert academy['source'] == f"Imported-{receipt['id']}/Ae Studio Academy/Handbooks/claude.md"
+                assert academy['text'] == 'Imported Academy regression handbook'
         long_threads = []
         marker = "\n\n--- CEO instruction section ---\n"
         for length, filler in [(10_000, "x"), (20_000, "🌙")]:

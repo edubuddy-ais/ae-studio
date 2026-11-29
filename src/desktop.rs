@@ -2,6 +2,8 @@
 #[path = "desktop_office.rs"]
 mod office;
 mod desktop_gallery;
+mod local_imports;
+mod desktop_imports;
 mod chat_limits;
 #[path = "desktop_home.rs"]
 mod home;
@@ -435,6 +437,13 @@ impl Studio {
                         self.reuse_selection = v["id"].as_i64();
                         self.reuse_destination.clear();
                         self.send("reusable", "/v1/library/reusable", None);
+                    } else if r.tag == "local_import_saved" {
+                        self.notice = match v["destination"].as_str() {
+                            Some("vault") => format!("Imported {} Markdown notes into the vault", v["notes"]),
+                            Some("extract") => format!("Extracted {} files to {}", v["entries"], txt(&v, "path")),
+                            _ => format!("Saved {}", txt(&v, "path")),
+                        };
+                        self.send("inventory", "/v1/project/scan", None);
                     } else if r.tag == "reusable_added" {
                         self.notice = format!("Added {}", txt(&v,"path"));
                         self.send("inventory", "/v1/project/scan", None);
@@ -766,6 +775,7 @@ impl eframe::App for Studio {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.collect();
+        self.collect_imports();
         self.chat.save_draft(false);
         self.gallery.collect(ctx);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));

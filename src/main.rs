@@ -1,3 +1,5 @@
+mod local_imports;
+mod import_api;
 mod academy;
 mod checkpoints;
 mod regression;
@@ -1000,6 +1002,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/projects/next",post(extension::select_workspace))
         .route("/v1/library/generated",get(generated_assets::list))
         .route("/v1/library/generated/{id}/export",post(generated_assets::export))
+        .route("/v1/imports/save", post(import_api::save))
         .route("/v1/company/chat", get(company_chat::list).post(company_chat::send)
             .layer(axum::extract::DefaultBodyLimit::max(chat_limits::MAX_CHAT_CHARS * 12 + 16 * 1024)))
         .route("/v1/company/chat/{id}", get(company_chat::status))

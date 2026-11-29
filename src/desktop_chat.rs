@@ -10,8 +10,13 @@ pub(super) struct CompanyChat {
     draft_due: Option<Instant>,
     submitted_message: Option<String>,
     mode: usize,
-    references: Vec<String>,
-    artifacts: Vec<Value>,
+    pub(super) references: Vec<String>,
+    pub(super) import_audio: Option<crate::desktop_imports::Playback>,
+    pub(super) import_previews: std::collections::HashMap<String, String>,
+    pub(super) local_files: Vec<crate::local_imports::Receipt>,
+    pub(super) import_job: Option<crate::desktop_imports::Job>,
+    pub(super) share_imports: bool,
+    pub(super) artifacts: Vec<Value>,
     reference_draft: String,
     reference_error: Option<String>,
     inspect_studio: bool,
@@ -375,6 +380,7 @@ impl Studio {
         self.chat.draft_due = Some(Instant::now());
         self.chat.save_draft(true);
         self.chat.references.clear();
+        self.clear_local_imports();
         self.chat.artifacts.clear();
         self.chat.reference_draft.clear();
         self.chat.reference_error = None;
@@ -430,6 +436,7 @@ impl Studio {
                             });
                     });
                     if selected != self.chat.thread {
+                        self.clear_local_imports();
                         self.chat.thread = selected;
                         self.chat.draft_changed(ui.ctx());
                         self.chat.image = None;
@@ -454,6 +461,9 @@ impl Studio {
         let shortcut = has_focus
             && body
                 .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        if has_focus && body.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::I)) {
+            self.start_import(crate::desktop_imports::Source::Clipboard);
+        }
         let prompt = if self.chat.thread.is_some() {
             "Send a follow-up to the company…"
         } else {
@@ -506,6 +516,7 @@ impl Studio {
             ));
         }
         self.composer_references(body);
+        self.import_chips(body);
         if !self.chat.artifacts.is_empty() {
             let mut remove = None;
             body.horizontal_wrapped(|ui| {
@@ -526,7 +537,7 @@ impl Studio {
                 self.chat.artifacts.remove(index);
             }
         }
-        let ready = count <= chat_limits::MAX_CHAT_CHARS
+        let ready = self.chat.import_job.is_none() && count <= chat_limits::MAX_CHAT_CHARS
             && !self.chat.message.trim().is_empty()
             && self.pending == 0
             && (self.chat.thread.is_none() || current);
@@ -545,6 +556,10 @@ impl Studio {
             });
         }
         let rect = surface.end(ui).rect;
+        if (ui.rect_contains_pointer(rect) || (has_focus && ui.input(|input| input.pointer.hover_pos().is_none()))) && self.chat.import_job.is_none() {
+            let files = ui.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>());
+            if !files.is_empty() { self.start_import(crate::desktop_imports::Source::Paths(files)); }
+        }
         let focus = ui.ctx().animate_bool_with_time(
             prompt_id.with("focus-ring"),
             edit.has_focus(),
@@ -597,7 +612,7 @@ impl Studio {
             self.send("company_message", "/v1/company/chat", Some(json!({
                 "instruction":self.chat.message,"mode":mode,
                 "thread":self.chat.thread,"expected_revision":current.then(|| detail["revision"].as_i64()).flatten(),
-                "references":self.chat.references,"artifact_refs":self.chat.artifacts.iter().map(|a| json!({"id":a["id"],"digest":a["digest"]})).collect::<Vec<_>>(),"research_query":(!query.is_empty()).then_some(query),
+                "references":self.chat.references,"imports":self.chat.local_files,"share_imports":self.chat.share_imports,"artifact_refs":self.chat.artifacts.iter().map(|a| json!({"id":a["id"],"digest":a["digest"]})).collect::<Vec<_>>(),"research_query":(!query.is_empty()).then_some(query),
                 "inspect_studio":self.chat.inspect_studio,"analyze_images":self.chat.analyze_images,"propose_script":self.chat.propose_script
             })));
         }
@@ -623,12 +638,24 @@ impl Studio {
             let attachment = composer_button(
                 ui,
                 Icon::Paperclip,
-                "Attach project files",
+                "Attach files",
                 None,
-                ButtonStyle::Tool(!self.chat.references.is_empty()),
+                ButtonStyle::Tool(!self.chat.references.is_empty() || !self.chat.local_files.is_empty()),
                 self.animate,
             );
             composer_popup(ui, &attachment, "references", |ui| {
+                if ui.button("Choose local files").clicked() {
+                    self.start_import(crate::desktop_imports::Source::Picker { folder: false });
+                    ui.close_menu();
+                }
+                if ui.button("Choose Obsidian folder").clicked() {
+                    self.start_import(crate::desktop_imports::Source::Picker { folder: true });
+                    ui.close_menu();
+                }
+                if ui.button("Paste clipboard image").on_hover_text("Ctrl+Shift+I while composing").clicked() {
+                    self.start_import(crate::desktop_imports::Source::Clipboard);
+                    ui.close_menu();
+                }
                 self.reference_picker(ui, false);
                 ui.checkbox(
                     &mut self.chat.propose_script,
@@ -647,9 +674,9 @@ impl Studio {
                 ui.label(RichText::new("Image and video references").font(skin::font(14., true)));
                 ui.checkbox(
                     &mut self.chat.analyze_images,
-                    "Analyze images and opening frames",
+                    "Analyze images and video frames",
                 )
-                .on_hover_text("Supports project PNG, JPEG, GIF, MP4 and WebM files.");
+                .on_hover_text("Local video imports are sampled across the clip. Existing project video references use opening frames.");
                 self.reference_picker(ui, true);
             });
             let research = composer_button(
@@ -775,7 +802,7 @@ impl Studio {
         }
         ui.label(
             RichText::new(format!(
-                "{} of 4 attached · Paths go on separate lines",
+                "{} attached · Paths go on separate lines",
                 self.chat.references.len()
             ))
             .color(COMPOSER_MUTED)
@@ -816,8 +843,8 @@ impl Studio {
                 references.push(path);
             }
         }
-        if references.len() > 4 {
-            return Err("A message can contain up to four references.".into());
+        if references.len() + self.chat.local_files.len() + self.chat.artifacts.len() > crate::local_imports::attachment_limit() {
+            return Err("This message has reached the attachment limit.".into());
         }
         self.chat.references = references;
         Ok(())
@@ -929,6 +956,20 @@ impl Studio {
             }
         }
         let context = &detail["context"];
+        if let Some(items) = context["local_imports"].as_array().filter(|items| !items.is_empty()) {
+            ui.collapsing("Local attachments", |ui| {
+                for item in items {
+                    if let Ok(receipt) = serde_json::from_value::<crate::local_imports::Receipt>(item.clone()) {
+                        ui.horizontal(|ui| {
+                            ui.label(&receipt.name);
+                            if ui.small_button("Attach to follow-up").clicked() {
+                                self.start_import(crate::desktop_imports::Source::Saved(receipt));
+                            }
+                        });
+                    }
+                }
+            });
+        }
         if let Some(artifacts) = context["artifact_handoffs"].as_array() {
             ui.collapsing("Artifacts from accepted deliveries", |ui| {
                 for artifact in artifacts {

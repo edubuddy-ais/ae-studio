@@ -373,9 +373,16 @@ def check_company_chat(req, folder, calls):
     handbook.write_text("Imported Academy standard: preserve the approved neutral palette.",encoding="utf-8")
     source = folder/"project"/"Lighting.txt"
     source.write_text("Expected approved lighting: warm amber with neutral shadows.",encoding="utf-8")
+    import hashlib
+    private_content = b"DRZ fixture private attachment marker"
+    digest = hashlib.sha256(private_content).hexdigest()
+    private_folder = folder / "local-imports" / digest[:32]
+    private_folder.mkdir(parents=True, exist_ok=True)
+    (private_folder / "PrivateNotes.txt").write_bytes(private_content)
+    receipt = dict(id=digest[:32], name="PrivateNotes.txt", digest=digest, bytes=len(private_content))
     req("/v1/queue/pause", {"paused": True})
     result = req("/v1/company/chat", {"instruction":"Improve the Roblox visuals", "mode":"solo",
-                 "references":["Lighting.txt"],"inspect_studio":True}, status=202)
+                 "references":["Lighting.txt"],"imports":[receipt],"inspect_studio":True}, status=202)
     path = f"/v1/company/chat/{result['thread']}"
     detail = req(path)
     assert len(detail["tasks"]) == 1 and detail["tasks"][0]["agent"] == "creative-director"
@@ -393,6 +400,7 @@ def check_company_chat(req, folder, calls):
     assert academy["source"] == "Ae Studio Academy/Handbooks/creative-director.md"
     assert any(e["kind"]=="academy" and json.loads(e["detail"])["revision"]==academy["revision"] for e in detail["trace"])
     assert "fixture only" in request
+    assert "PrivateNotes.txt" not in request and private_content.decode() not in request
     assert "Fixture output" in detail["tasks"][0]["result"]
     decision = f"/v1/studio/missions/{result['workflow']}/decision"
     req(decision,{"phase":"plan","decision":"approve","snapshot_hash":detail["plan_hash"]})
@@ -401,6 +409,12 @@ def check_company_chat(req, folder, calls):
     req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":final["delivery_hash"]})
     assert req(path)["stage"] == "accepted_advisory" and len(calls) == before+1
     print("CEO chat routed the actual project reference and Academy handbook to one loopback model call")
+    approved = req("/v1/company/chat", {"instruction":"Improve the Roblox visuals", "mode":"solo",
+        "imports":[receipt], "share_imports":True}, status=202)
+    wait_until(req, f"/v1/company/chat/{approved['thread']}", lambda state: state["plan_ready"])
+    request = calls[-1]["messages"][-1]["content"]
+    assert private_content.decode() in request
+    print("Loopback provider received the private excerpt only after consent")
     collab = req("/v1/company/chat",{"instruction":"Create a gamepass icon with a silver badge","mode":"team"},status=202)
     collaborate = f"/v1/company/chat/{collab['thread']}"
     ready = wait_until(req, collaborate, lambda state: state["plan_ready"])
