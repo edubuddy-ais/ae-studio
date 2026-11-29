@@ -1465,6 +1465,15 @@ impl Studio {
             if let Some(asset)=assets.as_array().into_iter().flatten().find(|a|a["id"].as_i64()==self.generated_selection){
                 ui.label(txt(asset,"source"));
                 if let Some(tex)=&self.generated_preview{ui.image((tex.id(),Vec2::splat(160.)));}
+                if asset["source"].as_str().is_some_and(|source| source.starts_with("model/"))
+                    && ui.add_enabled(!self.tool_busy, egui::Button::new("Create model snapshot")).clicked()
+                {
+                    self.launch("blender", vec![txt(asset,"path"), "preview".into(), txt(asset,"digest")]);
+                    if self.tool_busy {
+                        self.studio_tab = 1;
+                        self.navigate(3);
+                    }
+                }
                 input(ui,&mut self.generated_destination,"New project file");
                 if ui.add_enabled(self.pending==0 && !self.generated_destination.is_empty(),egui::Button::new("Export copy to project")).clicked(){
                     self.send("reusable_added",&format!("/v1/library/generated/{}/export",asset["id"]),Some(json!({"digest":asset["digest"],"destination":self.generated_destination})));

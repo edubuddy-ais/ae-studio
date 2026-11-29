@@ -9,7 +9,7 @@ def vec(v,n,limit=1000):
     return v
 items=spec.get('objects',[])
 rig=spec.get('rig')
-if not isinstance(items,list) or len(items)>128 or (not items and not rig):raise ValueError('1–128 primitives allowed')
+if not isinstance(items,list) or len(items)>128 or (not items and not rig):raise ValueError('1–128 objects allowed')
 bpy.ops.object.select_all(action='SELECT');bpy.ops.object.delete(use_global=False)
 scene=bpy.context.scene;scene.render.fps=30;scene.frame_start=1;scene.frame_end=120
 def segments(style):
@@ -80,16 +80,40 @@ def create_rig(rig):
         bone.keyframe_insert(data_path='rotation_euler',frame=frame)
     return arm
 
+def custom_mesh(spec, name):
+    vertices = spec.get('vertices')
+    faces = spec.get('faces')
+    if not isinstance(vertices, list) or not 3 <= len(vertices) <= 2048:
+        raise ValueError('Custom mesh needs 3–2048 vertices')
+    if not isinstance(faces, list) or not 1 <= len(faces) <= 2048:
+        raise ValueError('Custom mesh needs 1–2048 faces')
+    vertices = [vec(vertex, 3) for vertex in vertices]
+    for face in faces:
+        if (not isinstance(face, list) or len(face) not in (3, 4)
+                or any(type(index) is not int or not 0 <= index < len(vertices) for index in face)
+                or len(set(face)) != len(face)):
+            raise ValueError('Custom mesh faces must use distinct triangle or quad indices')
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(vertices, [], faces)
+    if mesh.validate(verbose=False):
+        raise ValueError('Custom mesh contains invalid geometry')
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    return obj
+
 arm=create_rig(rig) if rig is not None else None
 for x in items:
     typ=x['kind'];name=x['name'];loc=vec(x.get('location',[0,0,0]),3);rot=vec(x.get('rotation_degrees',[0,0,0]),3);scale=vec(x.get('scale',[1,1,1]),3);color=vec(x.get('color',[0.6,0.6,0.6]),3,1)
     if not isinstance(name,str) or not 1<=len(name)<=80 or any(a<=0 for a in scale) or any(a<0 for a in color):raise ValueError('Invalid object')
-    if typ=='cube':bpy.ops.mesh.primitive_cube_add(size=2,location=loc)
+    if typ=='mesh':o=custom_mesh(x,name)
+    elif typ=='cube':bpy.ops.mesh.primitive_cube_add(size=2,location=loc)
     elif typ=='sphere':bpy.ops.mesh.primitive_uv_sphere_add(segments=16,ring_count=8,location=loc)
     elif typ=='cylinder':bpy.ops.mesh.primitive_cylinder_add(vertices=16,location=loc)
     elif typ=='cone':bpy.ops.mesh.primitive_cone_add(vertices=16,location=loc)
     else:raise ValueError('Unknown primitive')
-    o=bpy.context.object;o.name=name;o.scale=scale;o.rotation_euler=[math.radians(a) for a in rot]
+    if typ!='mesh':o=bpy.context.object
+    o.name=name;o.location=loc;o.scale=scale;o.rotation_euler=[math.radians(a) for a in rot]
     mat=bpy.data.materials.new(name+' Material');mat.diffuse_color=(*color,1);mat.use_nodes=True;mat.node_tree.nodes.get('Principled BSDF').inputs['Base Color'].default_value=(*color,1);o.data.materials.append(mat)
     if 'bone' in x:
         if arm is None or x['bone'] not in arm.data.bones:raise ValueError('Unknown skinning bone')

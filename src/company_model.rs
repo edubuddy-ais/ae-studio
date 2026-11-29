@@ -3,7 +3,7 @@ use super::*;
 use std::io::Read;
 use std::process::Stdio;
 
-pub(crate) const FORMAT: &str = r#"For a model or rig assignment, emit a single line AE_BLENDER_RECIPE followed by a JSON object. Use only the installed procedural Blender recipe format: {"objects":[{"kind":"cube","name":"Part","location":[0,0,1],"scale":[1,1,1],"color":[0.4,0.6,0.8]}]}. Supported primitives: cube, sphere, cylinder, cone. For animation or rig assignments the recipe may also contain "rig":{"type":"R6","pose_keys":[{"bone":"Right Arm","frame":20,"rotation_degrees":[40,0,0]}]}. R15 uses named segments such as RightUpperArm. Supply a compact recipe when it can implement the approved brief. Do not include paths, external resources or executable instructions."#;
+pub(crate) const FORMAT: &str = r#"For a model or rig assignment, emit a single line AE_BLENDER_RECIPE followed by a JSON object. Use only the installed procedural Blender recipe format: {"objects":[{"kind":"cube","name":"Part","location":[0,0,1],"scale":[1,1,1],"color":[0.4,0.6,0.8]}]}. Supported kinds: cube, sphere, cylinder, cone, mesh. For kind mesh include vertices (up to 2048 XYZ triples) and faces (up to 2048 triangles or quads with zero-based vertex indices). Set an object bone to bind it to that rig segment. For animation or rig assignments the recipe may also contain "rig":{"type":"R6","pose_keys":[{"bone":"Right Arm","frame":20,"rotation_degrees":[40,0,0]}]}. R15 uses named segments such as RightUpperArm. Supply a compact recipe when it can implement the approved brief. Do not include paths, external resources or executable instructions."#;
 
 fn recipe(db: &Connection, task: i64) -> ResultApi<Value> {
     let result: String = db.query_row(

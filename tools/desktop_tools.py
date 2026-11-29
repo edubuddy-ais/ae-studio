@@ -7,10 +7,29 @@ CONFIG=pathlib.Path(os.environ.get('AE_MCP_CONFIG',ROOT/'config'/'mcp.json'))
 DATA=pathlib.Path(os.environ.get('NEXUS_DATA','data')).resolve()
 SAFE_ENV={k:v for k,v in os.environ.items() if k.upper() not in SECRET_NAMES|{'AE_LOCAL_API_KEY','ROBLOX_API_KEY'}}
 
-def blender(scene,mode, timeout=180):
+def blender(scene,mode, expected=None, *, timeout=180):
     if mode not in ('inspect','preview','glb','fbx','generate'):raise ValueError('Unsupported Blender mode')
     src=pathlib.Path(scene).resolve(strict=True)
-    if src.suffix.lower()!=('.json' if mode=='generate' else '.blend'):raise ValueError('Expected trusted scene or model specification')
+    generated = mode == 'preview' and src.suffix.lower() == '.glb'
+    if generated:
+        import hashlib
+        import struct
+        if src.parent != DATA / 'generated-models' or not expected:
+            raise ValueError('Preview requires a generated model and its recorded digest')
+        with src.open('rb') as source:
+            data = source.read(8 * 1024 * 1024 + 1)
+        if len(data) > 8 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError('The generated model no longer matches its receipt')
+        magic, version, length, json_size, tag = struct.unpack_from('<4sIII4s', data)
+        if magic != b'glTF' or version != 2 or length != len(data) or tag != b'JSON' or json_size > length - 20:
+            raise ValueError('Invalid generated GLB header')
+        document = json.loads(data[20:20 + json_size])
+        if document.get('images') or document.get('extensionsUsed') or any(
+            'uri' in buffer for buffer in document.get('buffers', [])
+        ):
+            raise ValueError('Preview is limited to embedded, untextured geometry')
+    elif src.suffix.lower()!=('.json' if mode=='generate' else '.blend'):
+        raise ValueError('Expected trusted scene or model specification')
     DATA.mkdir(parents=True,exist_ok=True)
     if mode=='preview':out=DATA/'desktop-preview.json';out.unlink(missing_ok=True)
     else:
@@ -26,6 +45,17 @@ def blender(scene,mode, timeout=180):
     if not exe:raise ValueError('Set AE_BLENDER_EXE to your Blender executable')
     args=[exe,'--background','--disable-autoexec']
     if mode=='generate':args+=['--factory-startup','--python-exit-code','1','--python',str(ROOT/'tools'/'blender_generate.py'),'--',str(src),str(out)]
+    elif generated:
+        import tempfile
+        # Import the verified bytes, even if the original is changed after review.
+        with tempfile.TemporaryDirectory(prefix='drz-preview-', dir=DATA) as folder:
+            snapshot = pathlib.Path(folder) / 'asset.glb'
+            snapshot.write_bytes(data)
+            args += ['--factory-startup','--python-exit-code','1','--python',str(ROOT/'tools'/'blender_bridge.py'),
+                     '--',mode,str(out),str(snapshot)]
+            subprocess.run(args,env=SAFE_ENV,check=True,timeout=timeout,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        if not out.is_file():raise RuntimeError('Blender did not create requested output')
+        return {'path':str(out),'mode':mode}
     else:args +=[str(src),'--python-exit-code','1','--python',str(ROOT/'tools'/'blender_bridge.py'),'--',mode,str(out)]
     subprocess.run(args,env=SAFE_ENV,check=True,timeout=timeout,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if not out.is_file():raise RuntimeError('Blender did not create requested output')

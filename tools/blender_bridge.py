@@ -1,9 +1,15 @@
 """Run inside Blender background mode. Export real geometry and animation, not fake previews."""
 import bpy, sys, pathlib, json
 args=sys.argv[sys.argv.index('--')+1:]
-if len(args)!=2:raise ValueError('Usage: inspect|glb|fbx output_path')
-mode,path=args; out=pathlib.Path(path).resolve()
+if len(args) not in (2,3):raise ValueError('Usage: inspect|preview|glb|fbx output_path [generated_glb]')
+mode,path=args[:2]; out=pathlib.Path(path).resolve()
 if out.exists():raise FileExistsError(out)
+if len(args) == 3:
+    if mode != 'preview':raise ValueError('GLB import is preview-only')
+    bpy.ops.object.select_all(action='SELECT')
+    bpy.ops.object.delete(use_global=False)
+    if 'FINISHED' not in bpy.ops.import_scene.gltf(filepath=args[2]):
+        raise RuntimeError('GLB preview import failed')
 if mode=='inspect':
     result={'objects':[{'name':o.name,'type':o.type,'vertices':len(o.data.vertices) if o.type=='MESH' else None,'polygons':len(o.data.polygons) if o.type=='MESH' else None} for o in bpy.context.scene.objects],'actions':[a.name for a in bpy.data.actions],'frame_range':[bpy.context.scene.frame_start,bpy.context.scene.frame_end]}
     result['rigs']=[{'armature':o.name,'bones':{b.name:b.parent.name if b.parent else None for b in o.data.bones},

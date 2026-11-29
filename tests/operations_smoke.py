@@ -135,17 +135,36 @@ def live_backend(binary, folder, gateway_port):
             "if sys.argv[1:] == ['login', 'status']: raise SystemExit(0)\n"
             "assert '--sandbox' in sys.argv and 'read-only' in sys.argv and sys.argv[-1] == '-'\n"
             "text = sys.stdin.read()\n"
-            "assert 'SharedAccountVerification' in text or 'MissionCompilerCheck' in text or ('Review progression constraints.' in text and 'Updated stability' in text), text\n"
+            "assert 'SharedAccountVerification' in text or 'MissionCompilerCheck' in text or 'KatanaRuntimeCheck' in text or ('Review progression constraints.' in text and 'Updated stability' in text), text\n"
             "expected='qa-engineer' if 'SharedAccountVerification' in text else 'codex'\n"
             "assert 'Ae Studio Academy handbook for '+expected in text, text\n"
-            "if 'AE_LUAU_REPLACEMENT' in text: print('AE_LUAU_REPLACEMENT '+chr(34)+('return 23' if 'AE_COMPILER_CORRECTION' in text else 'local = broken')+chr(34))\n"
+            "if 'AE_LUAU_REPLACEMENT' in text and 'KatanaRuntimeCheck' in text:\n"
+            " import json\n"
+            " number = 5 if 'AE_COMPILER_CORRECTION' in text else 4\n"
+            " print('AE_LUAU_REPLACEMENT '+json.dumps('return {abilities=function() return '+str(number)+' end}'))\n"
+            "elif 'AE_LUAU_REPLACEMENT' in text: print('AE_LUAU_REPLACEMENT '+chr(34)+('return 23' if 'AE_COMPILER_CORRECTION' in text else 'local = broken')+chr(34))\n"
             "print('CLI fixture received approved specialist and current vault context')\n",
             encoding="utf-8",
         )
         cli.chmod(0o700)
         env["NEXUS_CODEX_EXE"] = str(cli)
         claude=folder/"claude-fixture"
-        model={"objects":[{"kind":"cube","name":"Delivery cube"}]}
+        # Hand-authored recipe fixture. Blender, geometry validation, skinning and export are real.
+        edge = [(0, 0), (.15, 0), (.17, 1.30), (.29, 2.0), (.09, 1.82), (.0, 1.15)]
+        blade = [[x,y,z] for y in (-.045,.045) for x,z in edge]
+        faces = [[0,1,2,5],[5,2,3,4],[11,8,7,6],[10,9,8,11]]
+        faces += [[j,(j+1)%6,(j+1)%6+6,j+6] for j in range(6)]
+        model = {"objects":[
+            {"kind":"mesh","name":"Flame Katana Blade","vertices":blade,"faces":faces,
+             "bone":"Right Arm","location":[-1.20,0,2.0],"color":[.82,.21,.05]},
+            {"kind":"cube","name":"Katana Guard","bone":"Right Arm","scale":[.24,.11,.035],
+             "location":[-1.08,0,2.0],"color":[.16,.08,.03]},
+            {"kind":"cylinder","name":"Katana Grip","bone":"Right Arm","scale":[.06,.06,.23],
+             "location":[-1.08,0,1.76],"color":[.04,.03,.05]},
+        ], "rig":{"type":"R6","pose_keys":[
+            {"bone":"Right Arm","frame":frame,"rotation_degrees":[angle,0,0]}
+            for frame,angle in [(1,0),(7,-55),(11,65),(21,0)]
+        ]}}
         claude.write_text("#!/usr/bin/env python3\nimport sys\n"
                           "if sys.argv[1:] == ['auth','status']: raise SystemExit(0)\n"
                           "assert 'ModelDeliveryVerification' in sys.stdin.read()\n"
@@ -478,6 +497,43 @@ def check_company_chat(req, folder, calls):
 
 
 
+def check_katana_runtime(req, folder):
+    target = folder / "project" / "Katana.luau"
+    original = "return {abilities=function() return 3 end}"
+    target.write_text(original, encoding="utf-8")
+    spec = target.with_suffix(".regression.json")
+    spec.write_text(json.dumps({"cases":[{
+        "name":"five-abilities","function":"abilities","args":[],"expected":5
+    }]}), encoding="utf-8")
+    mission = req("/v1/company/chat", {"instruction":"KatanaRuntimeCheck correct the scoped flame katana Luau module",
+        "propose_script":True, "references":[target.name,spec.name]}, status=202)
+    thread = f"/v1/company/chat/{mission['thread']}"
+    decision = f"/v1/studio/missions/{mission['workflow']}/decision"
+    plan = wait_until(req, thread, lambda state: state["plan_ready"])
+    assert plan["context"]["edit_reference"]["regression"]["cases"][0]["expected"] == 5
+    spec.write_text('{"cases":[]}', encoding="utf-8") # approval is bound to the attachment snapshot
+    req(decision, {"phase":"plan","decision":"approve","snapshot_hash":plan["plan_hash"]})
+    delivery = wait_until(req, thread, lambda state: state["delivery_ready"])
+    runtime = [json.loads(e["detail"]) for e in delivery["trace"] if e["kind"] == "delivery_regression"]
+    assert [entry["status"] for entry in runtime] == ["passed", "failed"], runtime
+    assert "wrong return value" in runtime[1]["detail"]
+    accepted = req(decision, {"phase":"delivery","decision":"approve","snapshot_hash":delivery["delivery_hash"]})
+    assert target.read_text() == original
+    task = next(row for row in delivery["tasks"] if row["phase"] == "delivery")["id"]
+    wrong = req("/v1/proposals", {"task_id":task, "path":target.name,
+        "base_hash":plan["context"]["edit_reference"]["digest"],
+        "content":"return {abilities=function() return 4 end}"})
+    req(f"/v1/proposals/{wrong['id']}/apply", {}, status=400)
+    assert target.read_text() == original
+    proposal = f"/v1/proposals/{accepted['proposal']}"
+    req(proposal + "/apply", {})
+    assert target.read_text() == "return {abilities=function() return 5 end}"
+    assert not req(thread)["actual_game_changes_verified"]
+    req(proposal + "/rollback", {})
+    assert target.read_text() == original
+    print("Real standalone Luau caught a behavior defect, retested a fixture-authored correction, rejected a bad apply, and verified rollback")
+
+
 def check_project_director(req):
     policy = req("/v1/settings/ai")["policy"]
     policy["caps"]["freellmapi"]["daily"] = 60
@@ -741,10 +797,12 @@ def main():
                 assert all(KEY.encode() not in row[0] for row in secrets)
             check_collaboration(req, folder)
             check_company_chat(req, folder, sent)
+            if os.name != "nt" and os.environ.get("AE_LUAU_COMPILE"):
+                check_katana_runtime(req, folder)
             check_project_director(req)
             if os.name!="nt" and "--blender" in sys.argv:
                 req("/v1/providers/claude/enable-cli",{})
-                mission=req("/v1/company/chat",{"mode":"economy","instruction":"ModelDeliveryVerification model a cube"},status=202)
+                mission=req("/v1/company/chat",{"mode":"economy","instruction":"ModelDeliveryVerification model an R6 flame katana with a slash animation"},status=202)
                 thread=f"/v1/company/chat/{mission['thread']}"
                 review=f"/v1/studio/missions/{mission['workflow']}/decision"
                 planned=wait_until(req,thread,lambda s:s["plan_ready"])
@@ -761,12 +819,24 @@ def main():
                 path = Path(asset["path"])
                 original = path.read_bytes()
                 assert original[:4] == b"glTF" and not model["runtime_verified"] and not model["reused"]
+                json_length = int.from_bytes(original[12:16], "little")
+                scene = json.loads(original[20:20 + json_length])
+                blade = next(node for node in scene["nodes"] if node.get("name") == "Flame Katana Blade")
+                assert "mesh" in blade and "skin" in blade
+                assert scene["animations"] and scene["skins"]
+                helper = [sys.executable, str(ROOT/"tools"/"desktop_tools.py"), "blender",
+                          str(path), "preview"]
+                preview = json.loads(subprocess.check_output(
+                    helper + [asset["digest"]], env=env, text=True, timeout=45))
+                assert json.loads(Path(preview["path"]).read_text(encoding="utf-8"))
                 reused = req(route, {"revision":recipe["revision"]})
                 assert reused["reused"] and reused["source"] == model["source"], reused
                 path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                assert subprocess.run(helper + [asset["digest"]], env=env, capture_output=True,
+                                      timeout=10).returncode != 0
                 replaced = req(route, {"revision":recipe["revision"]})
                 assert not replaced["reused"] and replaced["source"] != model["source"], replaced
-                print("Actual Blender GLB was reused only while its bytes matched the mission receipt")
+                print("Real Blender exported a custom katana mesh with an R6 skin and slash animation. GLB reuse required matching bytes.")
 
             check_local_qa_correction(req, sent)
             if os.name != "nt":
