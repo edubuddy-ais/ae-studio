@@ -10,19 +10,25 @@ pub(crate) struct Handbook {
 }
 
 pub(crate) fn lookup(agent: &str) -> Result<Handbook, String> {
-    let entry = HANDBOOKS
-        .split("\n## ")
-        .skip(1)
-        .filter_map(|section| section.split_once('\n'))
-        .find_map(|(id, text)| (id == agent).then_some(text.trim()))
-        .filter(|text| !text.is_empty() && text.len() <= 1200)
+    let entry = embedded_entry(HANDBOOKS, agent)
         .ok_or_else(|| format!("Ae Studio Academy handbook missing for {agent}"))?;
     Ok(Handbook {
         agent: agent.to_owned(),
-        revision: hash(entry),
-        text: entry.into(),
+        revision: hash(&entry),
+        text: entry,
         source: "embedded:knowledge/academy/handbooks.md".into(),
     })
+}
+
+fn embedded_entry(markdown: &str, agent: &str) -> Option<String> {
+    let mut lines = markdown.lines();
+    lines.find(|line| line.strip_prefix("## ") == Some(agent))?;
+    let body = lines
+        .take_while(|line| !line.starts_with("## "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = body.trim();
+    (!text.is_empty() && text.len() <= 1200).then(|| text.to_owned())
 }
 
 pub(crate) fn retrieve(a: &App, agent: &str) -> Result<Handbook, String> {
@@ -83,6 +89,17 @@ pub(crate) async fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_checkout_preserves_handbook_content_and_revision() {
+        let windows = HANDBOOKS.replace('\n', "\r\n");
+        for (agent, _, _) in AGENTS {
+            assert_eq!(
+                embedded_entry(&windows, agent).unwrap(),
+                lookup(agent).unwrap().text
+            );
+        }
+    }
 
     #[test]
     fn every_builtin_has_distinct_bounded_guidance() {

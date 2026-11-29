@@ -7,7 +7,7 @@ CONFIG=pathlib.Path(os.environ.get('AE_MCP_CONFIG',ROOT/'config'/'mcp.json'))
 DATA=pathlib.Path(os.environ.get('NEXUS_DATA','data')).resolve()
 SAFE_ENV={k:v for k,v in os.environ.items() if k.upper() not in SECRET_NAMES|{'AE_LOCAL_API_KEY','ROBLOX_API_KEY'}}
 
-def blender(scene,mode):
+def blender(scene,mode, timeout=180):
     if mode not in ('inspect','preview','glb','fbx','generate'):raise ValueError('Unsupported Blender mode')
     src=pathlib.Path(scene).resolve(strict=True)
     if src.suffix.lower()!=('.json' if mode=='generate' else '.blend'):raise ValueError('Expected trusted scene or model specification')
@@ -27,9 +27,26 @@ def blender(scene,mode):
     args=[exe,'--background','--disable-autoexec']
     if mode=='generate':args+=['--factory-startup','--python-exit-code','1','--python',str(ROOT/'tools'/'blender_generate.py'),'--',str(src),str(out)]
     else:args +=[str(src),'--python-exit-code','1','--python',str(ROOT/'tools'/'blender_bridge.py'),'--',mode,str(out)]
-    subprocess.run(args,env=SAFE_ENV,check=True,timeout=180,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    subprocess.run(args,env=SAFE_ENV,check=True,timeout=timeout,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if not out.is_file():raise RuntimeError('Blender did not create requested output')
     return {'path':str(out),'mode':mode}
+
+def company_model(recipe):
+    import shutil
+    folder = DATA / "generated-models"
+    folder.mkdir(exist_ok=True)
+    if folder.is_symlink() or folder.resolve().parent != DATA:
+        raise ValueError("Unsafe output folder")
+    scene = pathlib.Path(blender(recipe, "generate", timeout=40)["path"])
+    try:
+        exported = pathlib.Path(blender(scene, "glb", timeout=40)["path"])
+        result = folder / exported.name.lstrip(".")
+        if result.exists():
+            raise FileExistsError(result)
+        shutil.move(exported, result)
+    finally:
+        scene.unlink(missing_ok=True)
+    return {"source": f"model/{result.name}"}
 
 def company_reads(spec, discovered, allowed):
     """Use only read calls explicitly configured for this workspace and discovered today."""
@@ -101,6 +118,7 @@ def mcp(mode,server,filename=None):
 def main():
     mode,*args=sys.argv[1:]
     if mode=='blender':result=blender(*args)
+    elif mode=='company-model':result=company_model(*args)
     elif mode in ('mcp-list','mcp-call','mcp-status'):result=mcp(mode,*args)
     elif mode=='playtest':result=playtest(CONFIG,*args)
     elif mode=='upload':

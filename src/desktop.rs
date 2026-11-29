@@ -75,7 +75,7 @@ fn network(
                 None => client.get(url),
             }
             .bearer_auth(&key);
-            let req = if r.path.starts_with("/v1/roblox/uploads/") || r.tag == "company_message" {
+            let req = if r.path.starts_with("/v1/roblox/uploads/") || matches!(r.tag.as_str(),"company_message"|"company_model_rendered") {
                 req.timeout(Duration::from_secs(100))
             } else {
                 req

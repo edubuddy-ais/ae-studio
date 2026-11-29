@@ -20,7 +20,15 @@ pub async fn begin(
 ) -> ResultApi<Json<Value>> {
     auth(&a, &headers)?;
     if a.mock
-        || !["blender", "mcp-list", "mcp-status", "mcp-call", "upload", "vfx"].contains(&start.tool.as_str())
+        || ![
+            "blender",
+            "mcp-list",
+            "mcp-status",
+            "mcp-call",
+            "upload",
+            "vfx",
+        ]
+        .contains(&start.tool.as_str())
     {
         return Err(bad("Choose an available tool in a live session"));
     }
@@ -66,4 +74,37 @@ pub async fn end(
         ));
     }
     Ok(Json(json!({"released":true})))
+}
+
+pub(crate) struct InternalLease {
+    db: Arc<Mutex<Connection>>,
+    fingerprint: String,
+}
+
+impl InternalLease {
+    pub(crate) fn acquire(a: &App) -> ResultApi<Self> {
+        let db = a.db.lock().map_err(internal)?;
+        assets::require_idle(&db)?;
+        let fingerprint = hash(&new_key());
+        db.execute(
+            "INSERT INTO settings(name,value) VALUES('external_tool',?1)",
+            [&fingerprint],
+        )
+        .map_err(internal)?;
+        Ok(Self {
+            db: a.db.clone(),
+            fingerprint,
+        })
+    }
+}
+
+impl Drop for InternalLease {
+    fn drop(&mut self) {
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute(
+                "DELETE FROM settings WHERE name='external_tool' AND value=?1",
+                [&self.fingerprint],
+            );
+        }
+    }
 }

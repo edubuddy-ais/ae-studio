@@ -98,3 +98,22 @@ mod tests{
         let p=render_image(&r);assert_eq!(p.get_pixel(256,256).0,[255,0,0,255]);assert_eq!(p.get_pixel(0,0).0,[0,0,0,0]);
     }
 }
+
+pub async fn thumbnail(State(a): State<App>, h: HeaderMap, Path(id): Path<i64>) -> ResultApi<Json<Value>> {
+    auth(&a,&h)?;
+    if a.mock {return Err(bad("Artwork preview requires a live workspace"));}
+    let result:String={
+        let db=a.db.lock().map_err(internal)?;
+        db.query_row("SELECT result FROM tasks WHERE id=?1 AND agent='artist' AND status='completed'",[id],|row|row.get(0))
+            .optional().map_err(internal)?.ok_or_else(||bad("Completed Artist recipe required"))?
+    };
+    let revision=hash(&result);
+    let recipe=parse(&result).map_err(bad)?;
+    let png=tokio::task::spawn_blocking(move||{
+        let thumb=image::imageops::thumbnail(&render_image(&recipe),160,160);
+        let mut output=std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(thumb).write_to(&mut output,image::ImageFormat::Png)?;
+        Ok::<_,image::ImageError>(output.into_inner())
+    }).await.map_err(internal)?.map_err(internal)?;
+    Ok(Json(json!({"task":id,"result_hash":revision,"png":hex::encode(png)})))
+}

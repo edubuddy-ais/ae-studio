@@ -22,6 +22,8 @@ pub(super) const FAMILIES: [&str; 10] = [
     "ropilot",
 ];
 const FEET: [f32; 6] = [94., 159., 226., 291., 348., 421.];
+const ELEVATOR_X: f32 = 725.;
+const LANDING_X: f32 = 680.;
 const LABEL_Y: [f32; 6] = [38., 114., 179., 246., 310., 369.];
 const ART: [&[u8]; 10] = [
     include_bytes!("desktop_assets/employee-claude.png"),
@@ -56,6 +58,8 @@ pub(super) struct Office {
     pub(super) follow: bool,
     bubbles: bool,
     positions: HashMap<String, Pos2>,
+    elevator: Option<String>,
+    poses: HashMap<String, (usize, f64)>,
     observed: HashMap<String, (i64, String, Instant)>,
 }
 impl Office {
@@ -79,6 +83,8 @@ impl Office {
             follow: false,
             bubbles: false,
             positions: HashMap::new(),
+            elevator: None,
+            poses: HashMap::new(),
             observed: HashMap::new(),
         }
     }
@@ -209,6 +215,17 @@ impl Studio {
             totals[desk(&txt(a, "id")).1] += 1;
         }
         let mut seats = Vec::new();
+        let time = ui.input(|i| i.time);
+        let step = ui.input(|i| i.stable_dt.min(0.05)) * 145.;
+        let meeting_count = roster
+            .iter()
+            .filter(|a| {
+                live && recent(tasks, a["id"].as_str().unwrap_or(""))
+                    .is_some_and(|t| t["status"] == "running" && t["phase"] == "planning")
+            })
+            .count();
+        let mut meeting_slot = 0;
+        let mut moving = false;
         for a in roster {
             let id = txt(a, "id");
             let (_, floor, work_pose) = desk(&id);
@@ -222,29 +239,49 @@ impl Studio {
             let home = egui::pos2(dest, FEET[floor]);
             let meeting = working && task.is_some_and(|t| t["phase"] == "planning");
             let goal = if meeting {
+                meeting_slot += 1;
                 egui::pos2(
-                    185. + 415. * (seats.len() as f32 + 0.5) / roster.len().max(1) as f32,
-                    95.,
+                    240. + 340. * meeting_slot as f32 / (meeting_count + 1) as f32,
+                    FEET[0],
                 )
             } else {
                 home
             };
             let pos = self.office.positions.entry(id.clone()).or_insert(home);
-            let waypoint = if pos.y != goal.y && (pos.x - 725.).abs() > 0.1 {
-                egui::pos2(725., pos.y)
+            let in_elevator = self.office.elevator.as_deref() == Some(&id);
+            let waypoint = if in_elevator {
+                if pos.x < ELEVATOR_X && pos.y != goal.y {
+                    egui::pos2(ELEVATOR_X, pos.y)
+                } else if pos.y != goal.y {
+                    egui::pos2(ELEVATOR_X, goal.y)
+                } else if pos.x > LANDING_X {
+                    egui::pos2(LANDING_X, goal.y)
+                } else {
+                    self.office.elevator = None;
+                    goal
+                }
             } else if pos.y != goal.y {
-                egui::pos2(725., goal.y)
+                let landing = egui::pos2(LANDING_X, pos.y);
+                if pos.distance(landing) > 0.1 {
+                    landing
+                } else if self.office.elevator.is_none() {
+                    self.office.elevator = Some(id.clone());
+                    egui::pos2(ELEVATOR_X, pos.y)
+                } else {
+                    landing
+                }
             } else {
                 goal
             };
             let delta = waypoint - *pos;
-            let step = ui.input(|i| i.stable_dt.min(0.1)) * 115.;
             if !self.animate {
                 *pos = goal;
+                self.office.elevator = None;
             } else if delta.length() <= step {
                 *pos = waypoint;
             } else {
                 *pos += delta.normalized() * step;
+                moving = true;
             }
             let recent_finish = if live {
                 task.and_then(|t| t["id"].as_i64()).is_some_and(|task_id| {
@@ -285,7 +322,17 @@ impl Studio {
             } else {
                 0
             };
-            seats.push((id, pos.x, pos.y, pose));
+            let phase = self.office.poses.entry(id.clone()).or_insert((pose, time));
+            if phase.0 != pose {
+                *phase = (pose, time);
+            }
+            let speed = if (2..=5).contains(&pose) { 9. } else { 5. };
+            let frame = if self.animate {
+                ((time - phase.1) * speed) as usize % 4
+            } else {
+                0
+            };
+            seats.push((id, pos.x, pos.y, pose, frame));
         }
         seats.sort_by(|a, b| a.2.total_cmp(&b.2));
         let mut focus = egui::pos2(
@@ -296,7 +343,7 @@ impl Studio {
                 .unwrap_or(228.),
         );
         if self.office.follow {
-            if let Some((_, x, y, _)) = seats.iter().find(|s| s.0 == self.office.selected) {
+            if let Some((_, x, y, _, _)) = seats.iter().find(|s| s.0 == self.office.selected) {
                 focus = egui::pos2(*x, *y);
                 self.office.pan = Vec2::ZERO;
             }
@@ -335,12 +382,34 @@ impl Studio {
                 Color32::from_rgb(227, 223, 251),
             );
         }
-        let frame = if self.animate {
-            ui.input(|i| (i.time * 5.) as usize) % 4
-        } else {
-            0
-        };
-        for (id, x, y, pose) in seats {
+        // Equipment sits between the building backdrop and characters.
+        if let Some(cab) = self
+            .office
+            .elevator
+            .as_ref()
+            .and_then(|id| self.office.positions.get(id))
+        {
+            if cab.x == ELEVATOR_X {
+                p.rect_filled(
+                    Rect::from_min_max(point(709., cab.y - 29.), point(743., cab.y + 15.)),
+                    2,
+                    Color32::from_rgb(58, 57, 79),
+                );
+                p.line_segment(
+                    [point(711., cab.y - 28.), point(741., cab.y - 28.)],
+                    Stroke::new(scale, skin::BLUE),
+                );
+            }
+        }
+        for (id, x, y, pose, frame) in seats {
+            if matches!(pose, 8 | 12..=17) {
+                let size = if frame % 2 == 0 { 6. } else { 9. };
+                p.rect_filled(
+                    Rect::from_min_max(point(x - 10., y - 18.), point(x - 10. + size, y - 16.)),
+                    1,
+                    skin::BLUE,
+                );
+            }
             let rect = Rect::from_center_size(point(x, y), Vec2::splat(37. * scale));
             if !view.intersects(rect) {
                 continue;
@@ -357,7 +426,8 @@ impl Studio {
             if self.office.bubbles && id == self.office.selected && live {
                 if let Some(result) = tasks
                     .iter()
-                    .find(|t| t["agent"] == id && t["status"] == "completed")
+                    .find(|t| t["agent"] == id)
+                    .filter(|t| t["status"] == "completed")
                     .and_then(|t| t["result"].as_str())
                     .filter(|s| !s.trim_start().starts_with(['{', '[']))
                 {
@@ -394,18 +464,8 @@ impl Studio {
             && ui.is_rect_visible(view)
             && !ui.input(|i| i.viewport().minimized.unwrap_or(false))
         {
-            ui.ctx().request_repaint_after(Duration::from_millis(
-                if self
-                    .office
-                    .positions
-                    .values()
-                    .any(|p| (p.x - 725.).abs() < 0.2)
-                {
-                    17
-                } else {
-                    80
-                },
-            ));
+            ui.ctx()
+                .request_repaint_after(Duration::from_millis(if moving { 17 } else { 100 }));
         }
         ui.collapsing("Recent activity", |ui| {
             for t in tasks.iter().take(8) {

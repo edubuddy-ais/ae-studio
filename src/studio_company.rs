@@ -152,6 +152,8 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
         let artwork = a == "artist" && ["icon","decal","thumbnail","ui graphic"].iter().any(|word| brief.to_lowercase().contains(word));
         let i=if artwork {
             add(a,"delivery",format!("Design original Roblox UI graphic for the approved company plan. {}",crate::artist::SPEC),deps,None)
+        } else if a=="claude" {
+            add(a,"delivery",format!("{} Prepare the approved model, rig or animation delivery. Return exact dimensions, integration requirements and outstanding tests. {}",role_scope(a),crate::company_model::FORMAT),deps,None)
         } else {add(a,"delivery",format!("{} The boss approved the shared plan. Produce concrete implementation proposals, asset specifications or code snippets within your assignment; do not redo another department. Give exact integration handoff, acceptance checks and unverified assumptions. No live tools or claims of executed edits.",role_scope(a)),deps,None)};
         outputs.push(i);
     }

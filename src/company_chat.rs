@@ -816,39 +816,6 @@ pub(crate) fn queue_assistance(db: &Connection, task: i64, result: &str) -> Resu
     Ok(())
 }
 
-struct InspectionLease {
-    db: Arc<Mutex<Connection>>,
-    fingerprint: String,
-}
-
-impl InspectionLease {
-    fn acquire(a: &App) -> ResultApi<Self> {
-        let db = a.db.lock().map_err(internal)?;
-        assets::require_idle(&db)?;
-        let fingerprint = hash(&new_key());
-        db.execute(
-            "INSERT INTO settings(name,value) VALUES('external_tool',?1)",
-            [&fingerprint],
-        )
-        .map_err(internal)?;
-        Ok(Self {
-            db: a.db.clone(),
-            fingerprint,
-        })
-    }
-}
-
-impl Drop for InspectionLease {
-    fn drop(&mut self) {
-        if let Ok(db) = self.db.lock() {
-            let _ = db.execute(
-                "DELETE FROM settings WHERE name='external_tool' AND value=?1",
-                [&self.fingerprint],
-            );
-        }
-    }
-}
-
 async fn inspect_studio(a: &App) -> (&'static str, Value) {
     if a.mock {
         return ("not_run", json!("Mock workspace"));
@@ -862,7 +829,7 @@ async fn inspect_studio(a: &App) -> (&'static str, Value) {
             json!("Configure a trusted Roblox Studio MCP server first"),
         );
     }
-    let lease = InspectionLease::acquire(a);
+    let lease = tools_guard::InternalLease::acquire(a);
     let Ok(_lease) = lease else {
         return (
             "blocked",

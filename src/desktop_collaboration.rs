@@ -7,6 +7,7 @@ pub(super) struct Collaboration {
     art_brief: String,
     av_brief: String,
     pub art_task: Option<i64>,
+    art_preview: Option<(i64,String,egui::TextureHandle)>,
     pub av_workflow: Option<i64>,
     source: String,
     kind: usize,
@@ -73,6 +74,16 @@ impl Studio {
                 self.collaboration.confirm_upload = false;
                 self.collaboration.upload_preview = None;
                 self.notice = "Asset staged for CEO review".into();
+            }
+            "art_thumb" => {
+                if let (Some(id),Some(rev),Some(png))=(value["task"].as_i64(),value["result_hash"].as_str(),value["png"].as_str()){
+                    if self.collaboration.art_task==Some(id) && png.len()<=220_000 {
+                        self.collaboration.art_preview=hex::decode(png).ok()
+                            .and_then(|bytes|skin::texture(&self.ctx,"artist-recipe-preview",&bytes))
+                            .map(|texture|(id,rev.into(),texture));
+                    }
+                }
+                return true;
             }
             "upload_thumb" => {
                 if let (Some(id), Some(hash), Some(png)) = (
@@ -226,6 +237,18 @@ impl Studio {
                             ));
                         }
                     });
+                }
+                if let Some(id)=selected.filter(|_| art["result_hash"].is_string()) {
+                    match &self.collaboration.art_preview {
+                        Some((task,revision,texture)) if *task==id && art["result_hash"]==*revision => {
+                            ui.image((texture.id(),Vec2::splat(160.)));
+                        }
+                        _ => {
+                            if ui.add_enabled(self.pending==0,egui::Button::new("Preview artwork")).clicked(){
+                                self.send("art_thumb",&format!("/v1/artist/{id}/thumbnail"),None);
+                            }
+                        }
+                    }
                 }
                 if art["ready"] == true
                     && ui

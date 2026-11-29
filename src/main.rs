@@ -1,6 +1,7 @@
 mod academy;
 mod checkpoints;
 mod company_chat;
+mod company_model;
 mod ai_gateway;
 mod assets;
 mod audiovisual;
@@ -960,6 +961,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/agents", get(agents))
         .route("/v1/academy/{agent}", get(academy::get))
         .route("/v1/studio/evidence-board", get(studio_company::evidence_board))
+        .route("/v1/company/models/{task}", get(company_model::review).post(company_model::render))
         .route("/v1/company/deliveries/{task}/stage",post(assets::stage_delivery))
         .route("/v1/projects/next",post(extension::select_workspace))
         .route("/v1/library/generated",get(generated_assets::list))
@@ -970,6 +972,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/agents/{id}/mascot", post(profiles::mascot))
         .route("/v1/settings/ai", get(usage_policy::status).post(usage_policy::save))
         .route("/v1/artist/plan", post(artist::plan))
+        .route("/v1/artist/{id}/thumbnail", get(artist::thumbnail))
         .route("/v1/artist/{id}/review", get(artist::review))
         .route("/v1/artist/render", post(artist::render))
         .route("/v1/roblox/status", get(roblox_upload::status))

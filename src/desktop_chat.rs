@@ -48,6 +48,10 @@ impl Studio {
     }
 
     pub(super) fn chat_reply(&mut self, tag: &str, value: &Value) -> bool {
+        if tag == "company_model_rendered" {
+            self.notice = "Blender exported the GLB to Assets".into();
+            return false;
+        }
         if tag == "company_staged" {
             self.workflow_tab = 2;
             self.navigate(2);
@@ -350,6 +354,7 @@ impl Studio {
                                             !line.starts_with("AE_ASSISTANCE ")
                                                 && !line.starts_with("AE_QA_REVISION ")
                                                 && !line.starts_with("AE_LUAU_REPLACEMENT ")
+                                                && !line.starts_with("AE_BLENDER_RECIPE ")
                                         })
                                         .collect::<Vec<_>>()
                                         .join("\n"),
@@ -389,6 +394,65 @@ impl Studio {
                                             );
                                         }
                                     }
+                                }
+                            }
+                            if agent == "claude"
+                                && task["phase"] == "delivery"
+                                && detail["state"] == "accepted"
+                                && task["result"].as_str().is_some_and(|s| {
+                                    s.lines().any(|line| line.starts_with("AE_BLENDER_RECIPE "))
+                                })
+                            {
+                                let plan = self.data("company_model");
+                                let path = format!("/v1/company/models/{id}");
+                                if plan["task"] != id
+                                    && ui
+                                        .add_enabled(
+                                            self.pending == 0,
+                                            egui::Button::new("Review model recipe"),
+                                        )
+                                        .clicked()
+                                {
+                                    self.send("company_model", &path, None);
+                                }
+                                if plan["task"] == id {
+                                    ui.label(skin::subtle(format!(
+                                        "{} objects",
+                                        plan["recipe"]["objects"].as_array().map_or(0, Vec::len)
+                                    )));
+                                    for part in
+                                        plan["recipe"]["objects"].as_array().into_iter().flatten()
+                                    {
+                                        ui.label(format!(
+                                            "{} · {}",
+                                            txt(part, "name"),
+                                            txt(part, "kind")
+                                        ));
+                                    }
+                                    if let Some(rig) = plan["recipe"]["rig"]["type"].as_str() {
+                                        ui.label(format!("{rig} armature"));
+                                    }
+                                    ui.collapsing("Exact geometry and animation settings", |ui| {
+                                        ui.monospace(pretty(&plan["recipe"]));
+                                    });
+                                    if ui
+                                        .add_enabled(
+                                            self.pending == 0,
+                                            egui::Button::new("Approve and generate GLB"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.send(
+                                            "company_model_rendered",
+                                            &path,
+                                            Some(json!({"revision":plan["revision"]})),
+                                        );
+                                    }
+                                }
+                                if self.data("company_model_rendered")["task"] == id
+                                    && ui.button("Open generated assets").clicked()
+                                {
+                                    self.navigate(6);
                                 }
                             }
                             if agent == "artist"

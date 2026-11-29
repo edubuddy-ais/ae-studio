@@ -140,6 +140,14 @@ def live_backend(binary, folder, gateway_port):
         )
         cli.chmod(0o700)
         env["NEXUS_CODEX_EXE"] = str(cli)
+        claude=folder/"claude-fixture"
+        model={"objects":[{"kind":"cube","name":"Delivery cube"}]}
+        claude.write_text("#!/usr/bin/env python3\nimport sys\n"
+                          "if sys.argv[1:] == ['auth','status']: raise SystemExit(0)\n"
+                          "assert 'ModelDeliveryVerification' in sys.stdin.read()\n"
+                          + f"print({('AE_BLENDER_RECIPE '+json.dumps(model))!r})\n",encoding="utf-8")
+        claude.chmod(0o700)
+        env["NEXUS_CLAUDE_EXE"]=str(claude)
     shutil.copytree(ROOT / "knowledge", folder / "knowledge")
     (folder / "vault").mkdir()
     token = subprocess.check_output([binary, "key-create", "operations-fixture"], env=env, text=True).splitlines()[-1]
@@ -150,7 +158,7 @@ def live_backend(binary, folder, gateway_port):
         payload = None if body is None else json.dumps(body).encode()
         req = Request(f"http://127.0.0.1:{port}{path}", headers=headers, data=payload)
         try:
-            with urlopen(req, timeout=5) as resp:
+            with urlopen(req, timeout=105 if path.startswith("/v1/company/models/") else 5) as resp:
                 assert resp.status == status, (path, resp.status)
                 return json.load(resp)
         except HTTPError as error:
@@ -317,7 +325,11 @@ def check_company_chat(req, folder, calls):
     assert final["reviews"][0]["decision"] == "approve"
     artist = next(t["id"] for t in final["tasks"] if t["agent"]=="artist" and t["phase"]=="delivery")
     review_path = f"/v1/artist/{artist}/review"
-    assert not req(review_path)["ready"]
+    pending=req(review_path)
+    assert not pending["ready"]
+    preview=req(f"/v1/artist/{artist}/thumbnail")
+    assert preview["result_hash"]==pending["result_hash"]
+    assert bytes.fromhex(preview["png"]).startswith(b"\x89PNG\r\n\x1a\n")
     req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":final["delivery_hash"]})
     reviewed = req(review_path)
     assert reviewed["ready"], reviewed
@@ -573,6 +585,25 @@ def main():
             check_collaboration(req, folder)
             check_company_chat(req, folder, sent)
             check_project_director(req)
+            if os.name!="nt" and "--blender" in sys.argv:
+                req("/v1/providers/claude/enable-cli",{})
+                mission=req("/v1/company/chat",{"mode":"economy","instruction":"ModelDeliveryVerification model a cube"},status=202)
+                thread=f"/v1/company/chat/{mission['thread']}"
+                review=f"/v1/studio/missions/{mission['workflow']}/decision"
+                planned=wait_until(req,thread,lambda s:s["plan_ready"])
+                req(review,{"phase":"plan","decision":"approve","snapshot_hash":planned["plan_hash"]})
+                delivered=wait_until(req,thread,lambda s:s["delivery_ready"])
+                task=next(t["id"] for t in delivered["tasks"] if t["phase"]=="delivery")
+                route=f"/v1/company/models/{task}"
+                req(route,status=400)
+                req(review,{"phase":"delivery","decision":"approve","snapshot_hash":delivered["delivery_hash"]})
+                recipe=req(route)
+                req(route,{"revision":"stale"},status=409)
+                model=req(route,{"revision":recipe["revision"]})
+                asset=next(a for a in req("/v1/library/generated") if a["source"]==model["source"])
+                assert Path(asset["path"]).read_bytes()[:4]==b"glTF" and not model["runtime_verified"]
+                print("Accepted Claude recipe produced a real, mission-linked Blender GLB")
+
             if os.name != "nt":
                 policy=req("/v1/settings/ai")["policy"]
                 policy["specialist_cli"]="codex"
