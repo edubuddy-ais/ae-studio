@@ -247,8 +247,8 @@ impl Studio {
                 skin::texture(&cc.egui_ctx,"night",include_bytes!("desktop_assets/sky-night.png")).expect("bundled night artwork"),
             ],
             studio_views: [
-                skin::texture(&cc.egui_ctx,"studio sunset",include_bytes!("desktop_assets/studio-sunset.jpg")).expect("bundled studio artwork"),
-                skin::texture(&cc.egui_ctx,"studio night",include_bytes!("desktop_assets/studio-night.jpg")).expect("bundled studio artwork"),
+                skin::texture(&cc.egui_ctx,"studio sunset",include_bytes!("desktop_assets/terrace-sunset.jpg")).expect("bundled studio artwork"),
+                skin::texture(&cc.egui_ctx,"studio night",include_bytes!("desktop_assets/terrace-night.jpg")).expect("bundled studio artwork"),
             ],
             mark: skin::texture(&cc.egui_ctx,"DRZ Collective mark",include_bytes!("desktop_assets/drz-mark.png")).expect("bundled mark"),
             team_query:String::new(),

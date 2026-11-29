@@ -162,3 +162,9 @@ Linux verification passed 34 Rust tests, 15 Python tests and all three HTTP suit
 ## DRZ Collective project asset gallery
 
 Assets now uses scrollable cards and type filters for the existing project inventory. A bounded background worker creates thumbnails for visible image cards, and rescans invalidate that cache. Selecting a script displays its source inline while keeping the existing editor entry point. Native verification used real PNG and JPG files and read source from a nested uppercase Luau filename. The operations suite checked an invalid uppercase Luau proposal, successful application of the corrected file and rollback. Linux passed 34 Rust tests and all three HTTP suites.
+
+## DRZ Collective visual refinement
+
+Home now uses detailed rooftop studio artwork in Sunset and Night, with mascot shortcuts that open the corresponding employee in Company. Short windows use a compact banner so the chat action stays visible. Shared panels, navigation and team portraits use layered gradients, shadows and tinted highlights. The Company floor signs now focus the camera on the selected floor.
+
+The native Linux desktop build and all 34 Rust tests passed. Captured the seven pages in both themes, checked Home at 870 × 600, and exercised the floor sign and mascot navigation with the local backend running.

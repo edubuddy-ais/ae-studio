@@ -143,7 +143,10 @@ impl Studio {
         skin::evening_style(ctx,self.evening);
         let backdrop=ctx.layer_painter(egui::LayerId::background());
         self.paint_sky(&backdrop,size,0.0);
-        backdrop.rect_filled(size,0.0,Color32::from_black_alpha(165));
+        backdrop.add(skin::gradient(size,0.0,|at|{
+            let fade=((at.y-size.top())/size.height()).clamp(0.0,1.0);
+            Color32::from_rgba_unmultiplied(24,13,38,(215.0-62.0*fade) as u8)
+        }));
         if ctx.input_mut(|i| {
             i.consume_shortcut(&egui::KeyboardShortcut::new(
                 egui::Modifiers::COMMAND,
@@ -177,6 +180,15 @@ impl Studio {
                     }
                 }
                 if expanded && ui.available_height() > 139.0 {
+                    let lower = Rect::from_min_max(
+                        Pos2::new(ui.min_rect().left()-10.,ui.cursor().min.y+8.),
+                        Pos2::new(ui.min_rect().right()+10.,ui.max_rect().bottom()));
+                    let art=ui.painter().with_clip_rect(lower);
+                    self.paint_sky(&art, lower, 0.0);
+                    art.add(skin::gradient(lower,0.,|at|{
+                        let y=(at.y-lower.top())/lower.height();
+                        Color32::from_rgba_unmultiplied(44,22,54,(242.0-90.0*y) as u8)
+                    }));
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                         ui.add_space(3.0);
                         skin::card(ui, |ui| {
@@ -329,7 +341,14 @@ impl Studio {
 
     pub(super) fn overview(&mut self, ui: &mut Ui) {
         let project=self.project_name();
-        let height=if self.chat.has_thread(){100.}else{(ui.available_width()*0.27).clamp(156.,258.)};
+        let compact = ui.ctx().screen_rect().height() < 680.;
+        let height = if self.chat.has_thread() {
+            100.
+        } else if compact {
+            150.
+        } else {
+            (ui.available_width() * 0.27).clamp(186., 290.)
+        };
         let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),height),Sense::hover());
         skin::cover(ui.painter(),r,16.,&self.studio_views[0]);
         if self.evening>0.0 {skin::cover_blend(ui.painter(),r,16.,&self.studio_views[1],self.evening);}
@@ -344,15 +363,34 @@ impl Studio {
         }
         let shadow=skin::gradient(r,16.,|at| Color32::from_black_alpha((((at.y-r.top())/r.height()).clamp(0.0,1.0)*175.0) as u8));
         ui.painter().add(shadow);
-        for (index,id) in ["claude","codex","gemini"].into_iter().enumerate(){
-            let frame=if self.animate{((ui.input(|input|input.time)*2.0) as usize+index)%4}else{0};
-            let center=r.right_bottom()+Vec2::new(-56.-index as f32*59.,-43.);
-            self.office.portrait(ui.painter(),Rect::from_center_size(center,Vec2::splat(62.)),id,0,frame);
+        if height > 150.0 && r.width() > 580.0 {
+            for (index,id) in ["gemini","codex","claude"].into_iter().enumerate(){
+                let center = r.right_bottom()+Vec2::new(-55.-index as f32*82.,-60.);
+                let desk = Rect::from_center_size(center,Vec2::new(73.,90.));
+                let response = ui.interact(desk,ui.id().with(("featured",id)),Sense::click())
+                    .on_hover_text(format!("Find {} in Company",agent_label(id)));
+                let p=ui.painter();
+                let alpha=if response.hovered(){220}else{172};
+                p.rect_filled(desk.translate(Vec2::new(0.,3.)),12,Color32::from_black_alpha(65));
+                p.rect_filled(desk,12,Color32::from_rgba_unmultiplied(43,23,55,alpha));
+                p.rect_stroke(desk,12,Stroke::new(1.0_f32,Color32::from_rgba_unmultiplied(227,175,241,115)),StrokeKind::Inside);
+                let frame=if self.animate{
+                    ((ui.input(|input|input.time)*2.0) as usize+index)%4
+                }else{0};
+                self.office.portrait(p,Rect::from_center_size(center-Vec2::new(0.,10.),Vec2::splat(62.)),id,0,frame);
+                p.text(desk.center_bottom()-Vec2::new(0.,8.),Align2::CENTER_BOTTOM,agent_label(id),skin::font(11.,true),skin::TEXT);
+                if response.clicked() {
+                    self.office.selected=id.into();
+                    self.office.follow=true;
+                    self.navigate(8);
+                }
+            }
         }
         if self.animate {ui.ctx().request_repaint_after(Duration::from_millis(400));}
         let padding=22.;
         ui.painter().text(r.left_bottom()+Vec2::new(padding,-padding-44.),Align2::LEFT_BOTTOM,&project,skin::font(15.,true),Color32::from_rgb(211,211,254));
         ui.painter().text(r.left_bottom()+Vec2::new(padding,-padding),Align2::LEFT_BOTTOM,if self.chat.has_thread(){"Company chat"}else{"What are we building?"},skin::font(30.,true),Color32::WHITE);
+        ui.painter().rect_stroke(r,16,Stroke::new(1.0_f32,Color32::from_rgba_unmultiplied(237,190,238,125)),StrokeKind::Inside);
         ui.add_space(3.);
         let width=ui.available_width();
         if width>=930.0 {

@@ -157,16 +157,33 @@ impl Studio {
                     ui.push_id(&id,|ui|skin::card(ui,|ui|{
                         ui.set_min_height(118.);
                         ui.horizontal(|ui|{
-                            let (r,response)=ui.allocate_exact_size(Vec2::splat(48.),egui::Sense::hover());
+                            let (r,response)=ui.allocate_exact_size(Vec2::splat(54.),Sense::hover());
                             let frame=if self.animate && response.hovered(){
                                 ui.ctx().request_repaint_after(Duration::from_millis(140));
                                 (ui.input(|i|(i.time*6.) as usize))%4
                             }else{0};
-                            self.office.portrait(ui.painter(),r,&id,0,frame);
-                            ui.label(skin::heading(a["name"].as_str().unwrap_or(agent_label(&id)),15.));
+                            let (light, dark) = match id.as_str() {
+                                "claude" => (Color32::from_rgb(112, 62, 70), Color32::from_rgb(51, 34, 56)),
+                                "codex" => (Color32::from_rgb(88, 98, 134), Color32::from_rgb(34, 39, 65)),
+                                "gemini" => (Color32::from_rgb(104, 75, 151), Color32::from_rgb(44, 31, 74)),
+                                _ => (Color32::from_rgb(83, 63, 113), Color32::from_rgb(41, 32, 66)),
+                            };
+                            let p = ui.painter();
+                            p.add(skin::gradient(r, 12., |pos| {
+                                let t = ((pos.y - r.top()) / r.height()).clamp(0., 1.);
+                                egui::lerp(egui::Rgba::from(light)..=egui::Rgba::from(dark), t).into()
+                            }));
+                            p.rect_stroke(r, 12, Stroke::new(1.0_f32, Color32::from_white_alpha(42)), StrokeKind::Inside);
+                            self.office.portrait(p,r,&id,0,frame);
+                            ui.vertical(|ui| {
+                                ui.label(skin::heading(a["name"].as_str().unwrap_or(agent_label(&id)),15.));
+                                ui.label(skin::subtle(office::department(&id)).size(11.));
+                            });
                         });
                         ui.label(skin::subtle(a["description"].as_str().or(a["instructions"].as_str()).unwrap_or("")));
-                        ui.label(skin::subtle(format!("{} · {}",office::department(&id),agent_label(a["route"].as_str().unwrap_or("")))));
+                        if let Some(route) = a["route"].as_str().filter(|route| !route.is_empty()) {
+                            ui.label(skin::subtle(agent_label(route)));
+                        }
                         if let Some(t)=tasks.iter().find(|t|t["agent"]==id){
                             ui.label(format!("Latest task · {}",status_label(t["status"].as_str().unwrap_or(""))));
                         }

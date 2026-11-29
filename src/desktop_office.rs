@@ -403,18 +403,41 @@ impl Studio {
         );
         for (idx, label) in FLOORS.iter().enumerate() {
             let anchor = point(53., LABEL_Y[idx]);
+            let sign = Rect::from_min_size(anchor, Vec2::new(131., 14.) * scale);
+            if !sign.intersects(view) {
+                continue;
+            }
+            let selected = self.office.floor == Some(idx);
+            let response = ui
+                .interact(sign.intersect(view), ui.id().with(("floor-sign", idx)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(*label);
+            let highlighted = selected || response.hovered();
+            let accent = if highlighted {
+                Color32::from_rgb(248, 165, 225)
+            } else {
+                Color32::from_rgb(145, 142, 220)
+            };
             p.rect_filled(
-                Rect::from_min_size(anchor, Vec2::new(121., 12.) * scale),
-                1,
-                Color32::from_rgb(30, 31, 53),
+                sign.translate(Vec2::new(0., 2. * scale)),
+                2,
+                Color32::from_black_alpha(120),
             );
+            p.rect_filled(sign, 2, Color32::from_rgb(34, 29, 55));
+            p.rect_stroke(sign, 2, Stroke::new(scale * 0.65, accent), egui::StrokeKind::Inside);
+            p.circle_filled(anchor + Vec2::new(6., 7.) * scale, 1.6 * scale, accent);
             p.text(
-                anchor + Vec2::new(3., 1.) * scale,
-                Align2::LEFT_TOP,
+                anchor + Vec2::new(11., 7.) * scale,
+                Align2::LEFT_CENTER,
                 *label,
                 skin::font(9. * scale, true),
                 Color32::from_rgb(227, 223, 251),
             );
+            if response.clicked() {
+                self.office.floor = if selected { None } else { Some(idx) };
+                self.office.pan = Vec2::ZERO;
+                self.office.follow = false;
+            }
         }
         // Equipment sits between the building backdrop and characters.
         if let Some(cab) = self
@@ -494,6 +517,7 @@ impl Studio {
                 self.office.selected = id;
             }
         }
+        p.rect_stroke(view, 6, Stroke::new(1.0_f32, Color32::from_white_alpha(48)), egui::StrokeKind::Inside);
         if self.animate
             && ui.is_rect_visible(view)
             && !ui.input(|i| i.viewport().minimized.unwrap_or(false))

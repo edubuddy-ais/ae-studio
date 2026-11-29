@@ -170,25 +170,27 @@ pub fn gradient(rect: Rect, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mes
 }
 
 fn panel_shapes(base: Color32, rect: Rect, radius: u8, level: f32, outline: u8) -> Shape {
-    let surface = gradient(rect, radius as f32, |p| {
-        let x = ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        let y = ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        { let l=(level+11.0*(1.0-y)+5.0*(1.0-x)) as u8; Color32::from_rgb(base.r().saturating_add(l),base.g().saturating_add(l),base.b().saturating_add(l)) }
+    let tint = |strength: f32| {
+        Color32::from_rgb(
+            (base.r() as f32 + strength * 1.24).clamp(0., 255.) as u8,
+            (base.g() as f32 + strength * 0.74).clamp(0., 255.) as u8,
+            (base.b() as f32 + strength * 1.40).clamp(0., 255.) as u8,
+        )
+    };
+    let surface = gradient(rect, radius as f32, |at| {
+        let x = ((at.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let y = ((at.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        tint(level + 14.0 * (1.0 - y) + 8.0 * (1.0 - x) - 7.0)
     });
+    let corner = CornerRadius::same(radius);
     Shape::Vec(vec![
+        Shape::rect_filled(rect.translate(Vec2::new(0., 4.)), corner, Color32::from_black_alpha(45)),
         Shape::mesh(surface),
-        Shape::rect_stroke(
-            rect,
-            CornerRadius::same(radius),
-            Stroke::new(1.0_f32, Color32::from_gray(outline)),
-            StrokeKind::Inside,
-        ),
+        Shape::rect_stroke(rect, corner, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(
+            220, 177, 236, outline.saturating_sub(12))), StrokeKind::Inside),
         Shape::line_segment(
-            [
-                Pos2::new(rect.left() + radius as f32 + 4.0, rect.top() + 1.0),
-                Pos2::new(rect.right() - radius as f32 - 4.0, rect.top() + 1.0),
-            ],
-            Stroke::new(0.75_f32, Color32::from_white_alpha(19)),
+            [rect.left_top() + Vec2::new(radius as f32, 1.), rect.right_top() + Vec2::new(-(radius as f32), 1.)],
+            Stroke::new(1.0_f32, Color32::from_white_alpha(22)),
         ),
     ])
 }
@@ -208,8 +210,9 @@ pub fn card<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
 
 pub fn card_title(ui: &mut Ui, glyph: Icon, label: &str) {
     ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
-        icon(ui.painter(), r, glyph, TEXT);
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+        ui.painter().add(panel_shapes(ui.visuals().window_fill, r, 7, 18., 80));
+        icon(ui.painter(), r.shrink(6.), glyph, Color32::from_rgb(240,203,255));
         ui.label(heading(label, 16.0));
     });
 }
@@ -292,26 +295,27 @@ fn painted_button(
                 let y = (p.y - r.top()) / r.height();
                 let x = (p.x - r.left()) / r.width();
                 let l=(12.0*y+20.0*(1.0-x)+level) as u8;
-                Color32::from_rgb(55+l,51+l,105+l)
+                Color32::from_rgb(77+l,48+l,99+l)
 
             }));
             p.rect_stroke(
                 r,
                 9,
-                Stroke::new(1.0_f32, Color32::from_rgb(179,183,214)),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(231,184,244,119)),
                 StrokeKind::Inside,
             );
-            line(
-                p,
-                Pos2::new(r.left() + 11.0, r.bottom() - 1.0),
-                Pos2::new(r.right() - 11.0, r.bottom() - 1.0),
-                Color32::from_gray(180),
-            );
+            p.rect_filled(Rect::from_min_size(r.left_top()+Vec2::new(0.,11.),
+                Vec2::new(3.,r.height()-22.)),1.,Color32::from_rgb(235,181,250));
+            if show_label {
+                let light = Pos2::new(r.right()-15.,r.center().y);
+                p.circle_filled(light,6.,Color32::from_rgba_unmultiplied(234,156,255,28));
+                p.circle_filled(light,2.,Color32::from_rgb(242,193,250));
+            }
         } else if primary {
             p.add(gradient(r, 8.0, |p| {
                 let y = (p.y - r.top()) / r.height();
                 let x = (p.x - r.left()) / r.width();
-                { let l=(22.0*(1.0-y)+10.0*x+6.0*hovered)as u8; Color32::from_rgb(156+l,145+l,214+l) }
+                { let l=(22.0*(1.0-y)+10.0*x+6.0*hovered)as u8; Color32::from_rgb(196+l,147+l,202+l) }
             }));
             p.rect_stroke(
                 r,
