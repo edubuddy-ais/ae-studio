@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #[path = "desktop_office.rs"]
 mod office;
+mod desktop_gallery;
 #[path = "desktop_home.rs"]
 mod home;
 #[path = "desktop_company.rs"]
@@ -158,6 +159,7 @@ struct Studio {
     checkpoints: checkpoint_ui::CheckpointPanel,
     brain_tab: usize,
     playtest_device: usize,
+    gallery: desktop_gallery::Gallery,
     library_selection: Option<String>,
     library_preview: Option<egui::TextureHandle>,
     generated_selection:Option<i64>,
@@ -282,6 +284,7 @@ impl Studio {
             checkpoints: checkpoint_ui::CheckpointPanel::default(),
             brain_tab: 0,
             playtest_device: 0,
+            gallery: desktop_gallery::Gallery::new(cc.egui_ctx.clone()),
             library_selection: None,
             library_preview: None,
             generated_selection:None,generated_preview:None,generated_destination:String::new(),
@@ -479,12 +482,16 @@ impl Studio {
                                 self.notice.clone()
                             }
                         }
+                        if r.tag == "inventory" {
+                            self.gallery.invalidate();
+                        }
                         if r.tag == "project" {
                             let project = txt(&v, "project");
                             if self.inventory_project != project && !project.is_empty() {
                                 self.inventory_project = project;
                                 self.cache.remove("inventory");
                                 self.library_selection = None;
+                                self.gallery.invalidate();
                                 self.library_preview = None;
                                 self.playtest_preview = None;
                                 self.send("inventory", "/v1/project/scan", None);
@@ -754,6 +761,7 @@ fn draw_mesh(p: &egui::Painter, r: Rect, mesh: &[Tri], yaw: f32) {
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.collect();
+        self.gallery.collect(ctx);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if self.tool_busy && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

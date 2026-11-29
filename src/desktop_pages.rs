@@ -1484,52 +1484,84 @@ impl Studio {
     }
 
     fn asset_list(&mut self, ui: &mut Ui, files: &[Value]) {
+        const CATEGORIES: [&str; 6] = ["All", "Images", "Models", "Audio", "Scripts", "Other"];
         skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Folder, "Project inventory");
-            let filter = self.filter.to_lowercase();
-            let mut count = 0;
-            for file in files {
-                let path = txt(file, "path");
-                if !path.to_lowercase().contains(&filter) {
-                    continue;
+            skin::card_title(ui, Icon::Folder, "Project gallery");
+            ui.horizontal_wrapped(|ui| {
+                for (index, name) in CATEGORIES.iter().enumerate() {
+                    ui.selectable_value(&mut self.gallery.category, index, *name);
                 }
-                count += 1;
-                let kind = txt(file, "kind");
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(
-                            self.library_selection.as_deref() == Some(&path),
-                            short(file_label(&path), 42),
-                        )
-                        .on_hover_text(&path)
-                        .clicked()
-                    {
-                        self.select_asset(&path, &kind);
+            });
+            let query = self.filter.trim().to_lowercase();
+            let candidates: Vec<_> = files.iter().filter_map(|file| {
+                let path = file["path"].as_str()?;
+                let kind = file["kind"].as_str()?;
+                let (category, icon) = match kind {
+                    "png"|"jpg"|"jpeg" => (1, Icon::Image),
+                    "blend"|"glb"|"fbx"|"obj"|"rbxm"|"rbxmx" => (2, Icon::Cube),
+                    "wav"|"ogg"|"mp3" => (3, Icon::Sound),
+                    "lua"|"luau" => (4, Icon::Code),
+                    _ => (5, Icon::Folder),
+                };
+                (path.to_lowercase().contains(&query)
+                    && (self.gallery.category == 0 || self.gallery.category == category))
+                    .then_some((path, kind, category, icon))
+            }).collect();
+            if candidates.is_empty() {
+                skin::empty(ui, Icon::Folder, "No matching assets",
+                    "Scan the project after adding files, or change the filters.", 160.0);
+                return;
+            }
+            let root = PathBuf::from(&self.inventory_project);
+            let columns = ((ui.available_width() + 8.0) / 150.0).floor().clamp(1.0, 5.0) as usize;
+            let rows = candidates.len().div_ceil(columns);
+            egui::ScrollArea::vertical().id_salt("project-gallery")
+                .max_height(440.0).min_scrolled_height((rows as f32 * 140.0).min(440.0))
+                .auto_shrink([false,true])
+                .show_rows(ui, 131.0, rows, |ui, range| {
+                    for row in range {
+                        ui.columns(columns, |cells| {
+                            for ((path, kind, category, icon), cell) in candidates
+                                .iter().skip(row * columns).take(columns).zip(cells)
+                            {
+                                let selected = self.library_selection.as_deref() == Some(path);
+                                let (card, click) = cell.allocate_exact_size(
+                                    Vec2::new(cell.available_width(), 131.0), Sense::click());
+                                let preview = Rect::from_min_max(card.min, card.max - Vec2::new(0.0, 39.0));
+                                let painter = cell.painter();
+                                painter.rect_filled(card, 10, cell.visuals().faint_bg_color);
+                                if let Some(image) = (*category == 1)
+                                    .then(|| self.gallery.image(&root, path)).flatten()
+                                {
+                                    skin::cover(painter, preview, 8.0, image);
+                                } else {
+                                    skin::icon(painter, Rect::from_center_size(preview.center(), Vec2::splat(26.0)),
+                                        *icon, skin::MUTED);
+                                }
+                                painter.with_clip_rect(card.shrink(6.0)).text(
+                                    preview.left_bottom() + Vec2::new(7.0, 5.0), Align2::LEFT_TOP,
+                                    file_label(path), skin::font(12.0, true), skin::TEXT);
+                                painter.text(card.left_bottom() + Vec2::new(7.0,-5.0), Align2::LEFT_BOTTOM,
+                                    kind.to_uppercase(), skin::font(10.0,false), skin::MUTED);
+                                if selected || click.hovered() || click.has_focus() {
+                                    painter.rect_stroke(card, 10, Stroke::new(1.5_f32,skin::BLUE), StrokeKind::Inside);
+                                }
+                                if click.on_hover_text(*path).clicked() {
+                                    self.select_asset(path, kind);
+                                }
+                            }
+                        });
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(skin::subtle(kind.to_uppercase()));
-                    });
                 });
-            }
-            if count == 0 {
-                skin::empty(
-                    ui,
-                    Icon::Folder,
-                    if files.is_empty() {
-                        "No project assets found"
-                    } else {
-                        "No matching assets"
-                    },
-                    "Scan the project after adding files, or change the filter.",
-                    160.0,
-                );
-            }
         });
     }
 
     fn select_asset(&mut self, path: &str, kind: &str) {
         self.library_selection = Some(path.into());
+        self.cache.remove("gallery_script");
+        if matches!(kind,"lua"|"luau"|"json"|"txt"|"md"){
+            self.send("gallery_script", "/v1/project/file", Some(json!({"path":path.replace('\\', "/")})));
+        }
         self.library_preview = None;
         if !["png", "jpg", "jpeg"].contains(&kind) {
             return;
@@ -1574,7 +1606,15 @@ impl Studio {
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 205.0), Sense::hover());
                 skin::fit(ui.painter(), rect, preview);
             } else {
-                skin::empty(ui, Icon::Cube, &kind.to_uppercase(), "Project file", 115.0);
+                if let Some(text)=self.cache.get("gallery_script")
+                    .filter(|result| result["path"]==path.replace('\\', "/"))
+                    .and_then(|result|result["content"].as_str())
+                {
+                    egui::ScrollArea::both().max_height(200.0).id_salt("gallery-source")
+                        .show(ui, |ui| {ui.monospace(text.chars().take(6000).collect::<String>());});
+                } else {
+                    skin::empty(ui, Icon::Cube, &kind.to_uppercase(), "Project file", 115.0);
+                }
             }
             ui.label(skin::heading(file_label(&path), 17.0));
             ui.label(skin::subtle(&path));
@@ -1585,7 +1625,7 @@ impl Studio {
             if ["lua", "luau", "json", "txt", "md"].contains(&kind.as_str())
                 && skin::button(ui, Icon::Code, "Open in editor", true).clicked()
             {
-                self.file = path.clone();
+                self.file = path.replace('\\', "/");
                 self.send("file", "/v1/project/file", Some(json!({"path":self.file})));
                 self.studio_tab = 2;
                 self.navigate(3);

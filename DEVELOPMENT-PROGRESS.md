@@ -158,3 +158,7 @@ The Linux release build, 34 Rust tests, 13 Python tests and three HTTP suites pa
 - Captured and reviewed all seven native pages in both themes at 1460 × 870, inspected Home at 870 × 600 and verified that Night persisted after restart. Windows x64 binaries and the renamed installer cross-built, and the package checksums passed. This phase retains the existing project inventory, vault and asset tools. Advanced media playback, a full replacement of the project and asset galleries, Windows DPI validation, live Roblox Studio workflows and the native installer lifecycle remain open.
 
 Linux verification passed 34 Rust tests, 15 Python tests and all three HTTP suites, including real Blender and Luau execution and fixture-backed model and Studio calls.
+
+## DRZ Collective project asset gallery
+
+Assets now uses scrollable cards and type filters for the existing project inventory. A bounded background worker creates thumbnails for visible image cards, and rescans invalidate that cache. Selecting a script displays its source inline while keeping the existing editor entry point. Native verification used real PNG and JPG files and read source from a nested uppercase Luau filename. The operations suite checked an invalid uppercase Luau proposal, successful application of the corrected file and rollback. Linux passed 34 Rust tests and all three HTTP suites.

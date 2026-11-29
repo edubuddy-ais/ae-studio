@@ -9,8 +9,8 @@ pub struct Proposal {
 }
 pub(crate) fn target(a: &App, name: &str) -> ResultApi<PathBuf> {
     let p = project_path(a, name)?;
-    if !["lua", "luau", "json", "md", "txt"]
-        .contains(&p.extension().and_then(|x| x.to_str()).unwrap_or(""))
+    let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+    if !["lua", "luau", "json", "md", "txt"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
     {
         return Err(bad("Only project text files are supported"));
     }
@@ -186,7 +186,9 @@ pub async fn apply(
         .map_err(internal)?
         .ok_or_else(|| bad("Proposal not pending"))?
     };
-    let check = if company && !a.mock && (name.ends_with(".lua") || name.ends_with(".luau")) {
+    let extension = FsPath::new(&name).extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    let is_luau = ["lua", "luau"].iter().any(|kind| extension.eq_ignore_ascii_case(kind));
+    let check = if company && !a.mock && is_luau {
         static COMPILER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
         let _permit = COMPILER
             .try_acquire()

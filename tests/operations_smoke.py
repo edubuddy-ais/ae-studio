@@ -446,19 +446,19 @@ def check_company_chat(req, folder, calls):
         scoped=f"/v1/proposals/{staged['id']}"
         assert req(scoped+"/apply",{})["state"]=="applied" and target.read_text()=="return 23"
         assert req(scoped+"/rollback",{})["state"]=="rolled_back" and target.read_text()=="return 11"
-        args = {"task_id":owner,"path":"MissionCheck.luau","base_hash":"missing"}
+        args = {"task_id":owner,"path":"MissionCheck.LUAU","base_hash":"missing"}
         failed = req("/v1/proposals",dict(args,content="local = broken"))
         req(f"/v1/proposals/{failed['id']}/apply",{},status=400)
-        assert not (folder/"project"/"MissionCheck.luau").exists()
+        assert not (folder/"project"/"MissionCheck.LUAU").exists()
         fixed = req("/v1/proposals",dict(args,content="return 42"))
         proposal_url = f"/v1/proposals/{fixed['id']}"
         assert req(proposal_url+"/apply",{})["state"]=="applied"
-        assert (folder/"project"/"MissionCheck.luau").read_text()=="return 42"
+        assert (folder/"project"/"MissionCheck.LUAU").read_text()=="return 42"
         evidence = req(check_path)
         checks = [json.loads(e["detail"])["status"] for e in evidence["trace"] if e["kind"]=="luau_check"]
         assert checks[:2] == ["passed","failed"] and not evidence["actual_game_changes_verified"]
         assert req(proposal_url+"/rollback",{})["state"]=="rolled_back"
-        assert not (folder/"project"/"MissionCheck.luau").exists()
+        assert not (folder/"project"/"MissionCheck.LUAU").exists()
         print("Mission proposal rejected invalid Luau, applied corrected Luau, and rolled back the actual file")
 
 
