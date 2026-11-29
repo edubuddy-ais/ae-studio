@@ -18,6 +18,7 @@ PrivilegesRequired=lowest
 SetupArchitecture=x64
 MinVersion=10.0
 SetupMutex=DRZCollectiveSetup
+AppMutex=DRZCollectiveRunning
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes

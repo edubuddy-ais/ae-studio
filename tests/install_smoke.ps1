@@ -95,7 +95,7 @@ try {
         throw 'A verbatim Windows path changed the workspace identity'
     }
     $python = Join-Path $program 'runtime\python.exe'
-    Run-Checked $python '-I -c "import json, ssl, sqlite3, subprocess; print(ssl.OPENSSL_VERSION)"'
+    Run-Checked $python '-I -B -c "import json, ssl, sqlite3, subprocess; print(ssl.OPENSSL_VERSION)"'
     $note = Join-Path $env:AE_LAUNCHER_DATA 'Workspace\Vault\installer-verification.md'
     Set-Content -LiteralPath $note -Value 'Preserve workspace data on uninstall.'
     $userFiles = @(Get-ChildItem -LiteralPath $workspaceData -Recurse -File |
@@ -160,6 +160,17 @@ try {
         $hashes[$path] = (Get-FileHash -LiteralPath $path).Hash
     }
     $uninstaller = (Get-ItemProperty -LiteralPath $appKey).UninstallString.Trim('"')
+    $runningApp = [Threading.Mutex]::new($false, 'DRZCollectiveRunning')
+    try {
+        Run-Checked $uninstaller "$uninstallArgs /LOG=`"$LogDirectory/busy-uninstall.log`"" -ExpectFailure
+        Assert-Shortcut $desktopLink
+        Assert-Shortcut $menuLink
+        if (-not (Test-Path $app) -or -not (Test-Path $appKey)) {
+            throw 'Uninstall modified an installation while the app was running'
+        }
+    } finally {
+        $runningApp.Dispose()
+    }
     Run-Checked $uninstaller "$uninstallArgs /LOG=`"$LogDirectory/uninstall.log`""
     for ($attempt=0; $attempt -lt 50 -and (Test-Path $app); $attempt++) { Start-Sleep -Milliseconds 100 }
     foreach ($path in @($desktopLink, $menuLink, $mockLink, $appKey)) {

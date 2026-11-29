@@ -64,7 +64,25 @@ fn exe(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}{}", env::consts::EXE_SUFFIX))
 }
 
+#[cfg(windows)]
+fn installer_guard() -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    // Keep this name in sync with AppMutex in packaging/windows.iss.
+    // The installer checks for the object. Launchers share it without locking it.
+    let name: Vec<u16> = "DRZCollectiveRunning\0".encode_utf16().collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
 fn launch() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let _installer_guard = installer_guard()?;
+
     let args: Vec<_> = env::args().skip(1).collect();
     if args.iter().any(|arg| arg != "--mock" && arg != "--check") {
         return Err("AeStudio supports --mock and --check".into());
