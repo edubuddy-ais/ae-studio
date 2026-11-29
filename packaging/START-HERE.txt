@@ -1,6 +1,6 @@
 DRZ Collective for Windows x64
 
-Open DRZ Collective from the Start menu. The package includes the native application,
+Open DRZ Collective from the Start menu or the optional desktop shortcut. The package includes the native application,
 its local backend, and Python runtime for the bundled tools.
 
 The standard shortcut opens a local workspace. The Mock Workspace shortcut
@@ -16,5 +16,9 @@ slashes. Paths must identify separate existing directories. For Roblox or ForgeG
 tools, copy the bundled config/mcp.example.json to the Workspace directory
 as mcp.json and edit it for your trusted local MCP server.
 
-Uninstall through Installed Apps. Uninstall preserves project data, vaults and
-connection settings under your user profile.
+Uninstall through Installed Apps. Setup updates your existing program folder.
+Projects, vaults and connection settings live under your user profile or in
+the locations you selected and are preserved by setup and uninstall.
+
+Setup and uninstall write diagnostic log files in %TEMP%. For a specific log
+path, start the installer or uninstaller with /LOG="C:\path\to\setup.log".

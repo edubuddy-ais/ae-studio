@@ -1,4 +1,4 @@
-"""Stages a standalone Windows x64 bundle, NSIS installer, portable ZIP, and checksums."""
+"""Stages a standalone Windows x64 bundle, Inno Setup installer, portable ZIP, and checksums."""
 import argparse
 import hashlib
 import json
@@ -18,14 +18,37 @@ ROOT = Path(__file__).resolve().parents[1]
 BINARIES = ("AeStudio.exe", "ae-studio.exe", "nexus-backend.exe")
 
 
-def require_x64(path):
+def require_x64(path, graphical=False):
     with path.open("rb") as binary:
         header = binary.read(64)
         if len(header) == 64 and header[:2] == b"MZ":
             binary.seek(struct.unpack_from("<I", header, 60)[0])
             if binary.read(6) == b"PE\0\0\x64\x86":
+                if graphical:
+                    binary.seek(86, 1)  # PE32+ subsystem field
+                    if binary.read(2) != b"\x02\x00":
+                        raise ValueError(f"Expected a graphical executable: {path.name}")
                 return
     raise ValueError(f"Expected a Windows x64 executable: {path.name}")
+
+
+def stage_branding(icon, directory):
+    data = icon.read_bytes()
+    if struct.unpack_from("<HHH", data) != (0, 1, 6):
+        raise ValueError("DRZ icon must contain six sizes")
+    sizes = set()
+    for width, height, _, _, _, depth, length, offset in struct.iter_unpack("<BBBBHHII", data[6:102]):
+        size = width or 256
+        png = data[offset:offset + length]
+        if (height or 256) != size or depth != 32 or png[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR":
+            raise ValueError("DRZ icon entries must be square 32-bit PNGs")
+        if struct.unpack_from(">IIBB", png, 16) != (size, size, 8, 6):
+            raise ValueError("DRZ icon entries must have matching dimensions and alpha")
+        sizes.add(size)
+        if size in (48, 128):
+            (directory / f"wizard-logo-{size}.png").write_bytes(png)
+    if sizes != {16, 32, 48, 64, 128, 256}:
+        raise ValueError("DRZ icon is missing a required resolution")
 
 
 def install_runtime(source, target):
@@ -85,7 +108,7 @@ def build(args):
         stage = Path(temp) / "DRZ Collective"
         stage.mkdir()
         for name in BINARIES:
-            require_x64(args.binaries / name)
+            require_x64(args.binaries / name, graphical=name != "nexus-backend.exe")
             shutil.copyfile(args.binaries / name, stage / name)
         for folder in ("tools", "knowledge", "templates"):
             shutil.copytree(ROOT / folder, stage / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -95,10 +118,15 @@ def build(args):
         copy_licenses(args.metadata, stage / "licenses")
         shutil.copyfile(ROOT / "packaging/START-HERE.txt", stage / "START-HERE.txt")
         shutil.copyfile(ROOT / "src/desktop_assets/drz.ico", stage / "DRZCollective.ico")
+        stage_branding(stage / "DRZCollective.ico", Path(temp))
         install_runtime(args.python_package or Path(temp) / "python.nupkg", stage / "runtime")
         require_x64(stage / "runtime/python.exe")
         subprocess.run(
-            [args.makensis, f"-DOUTPUT={setup}", f"-DSTAGE={stage}", f"-DVERSION={version}", str(ROOT / "packaging/windows.nsi")],
+            [
+                args.iscc, "/Qp", f"/DOutput={output}", f"/DStage={stage}",
+                f"/DVersion={version}", f"/DBranding={temp}", f"/DAssets={ROOT / 'src/desktop_assets'}",
+                str(ROOT / "packaging/windows.iss"),
+            ],
             check=True, cwd=ROOT,
         )
         shutil.make_archive(str(portable.with_suffix("")), "zip", root_dir=stage.parent, base_dir=stage.name)
@@ -114,5 +142,5 @@ if __name__ == "__main__":
     parser.add_argument("--metadata", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--python-package", type=Path)
-    parser.add_argument("--makensis", default="makensis")
+    parser.add_argument("--iscc", default="ISCC.exe")
     build(parser.parse_args())
