@@ -168,3 +168,9 @@ Assets now uses scrollable cards and type filters for the existing project inven
 Home now uses detailed rooftop studio artwork in Sunset and Night, with mascot shortcuts that open the corresponding employee in Company. Short windows use a compact banner so the chat action stays visible. Shared panels, navigation and team portraits use layered gradients, shadows and tinted highlights. The Company floor signs now focus the camera on the selected floor.
 
 The native Linux desktop build and all 34 Rust tests passed. Captured the seven pages in both themes, checked Home at 870 × 600, and exercised the floor sign and mascot navigation with the local backend running.
+
+## DRZ Collective chat composer
+
+Home uses a single rounded composer with a growing multiline editor, a compact tool row, and suggested actions below. Attachment and media menus browse the project inventory or accept pasted project-relative paths. Attached PNG and JPEG files have removable thumbnail chips. The media analysis, Studio inspection, public research and script proposal options still use the existing chat request. Plus Jakarta Sans is bundled in regular, medium and semibold with its font license.
+
+On native Linux, reviewed Sunset and Night at 1460 × 870 and the compact layout at 870 × 600. Verified attachment selection and removal, multiline growth, Quick mode, keyboard submission and a follow-up with an image sent through the arrow button. The local backend recorded both revisions and the image analysis request with the task queue paused. All 34 Rust tests and the HTTP smoke suite passed.

@@ -340,7 +340,6 @@ impl Studio {
     }
 
     pub(super) fn overview(&mut self, ui: &mut Ui) {
-        let project=self.project_name();
         let compact = ui.ctx().screen_rect().height() < 680.;
         let height = if self.chat.has_thread() {
             100.
@@ -388,10 +387,9 @@ impl Studio {
         }
         if self.animate {ui.ctx().request_repaint_after(Duration::from_millis(400));}
         let padding=22.;
-        ui.painter().text(r.left_bottom()+Vec2::new(padding,-padding-44.),Align2::LEFT_BOTTOM,&project,skin::font(15.,true),Color32::from_rgb(211,211,254));
         ui.painter().text(r.left_bottom()+Vec2::new(padding,-padding),Align2::LEFT_BOTTOM,if self.chat.has_thread(){"Company chat"}else{"What are we building?"},skin::font(30.,true),Color32::WHITE);
         ui.painter().rect_stroke(r,16,Stroke::new(1.0_f32,Color32::from_rgba_unmultiplied(237,190,238,125)),StrokeKind::Inside);
-        ui.add_space(3.);
+        ui.add_space(8.);
         let width=ui.available_width();
         if width>=930.0 {
             ui.horizontal_top(|ui|{

@@ -1,13 +1,16 @@
 use super::*;
-use egui::Ui;
+use egui::{Align, Id, Layout, Response, Sense, StrokeKind, Ui};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct CompanyChat {
     thread: Option<i64>,
     message: String,
     mode: usize,
-    references: String,
+    references: Vec<String>,
+    reference_draft: String,
+    reference_error: Option<String>,
     inspect_studio: bool,
     analyze_images: bool,
     propose_script: bool,
@@ -20,6 +23,190 @@ impl CompanyChat {
     pub(super) fn has_thread(&self) -> bool {
         self.thread.is_some()
     }
+}
+
+const COMPOSER_MUTED: Color32 = Color32::from_rgb(205, 190, 218);
+
+#[derive(Clone, Copy)]
+enum ButtonStyle {
+    Tool(bool),
+    Selector,
+    Send,
+    Pill,
+}
+
+fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
+    egui::lerp(egui::Rgba::from(a)..=egui::Rgba::from(b), amount).into()
+}
+
+fn composer_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    text: Option<&str>,
+    style: ButtonStyle,
+    animate: bool,
+) -> Response {
+    let galley = text.map(|text| {
+        ui.painter()
+            .layout_no_wrap(text.into(), skin::font(12., false), skin::TEXT)
+    });
+    let width = galley
+        .as_ref()
+        .map_or(32., |text| text.size().x.ceil() + 48.);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let hovered = ui.ctx().animate_bool_with_time(
+        response.id,
+        response.hovered() || response.has_focus(),
+        if animate { 0.12 } else { 0. },
+    );
+    let painter = ui.painter();
+    let (radius, fill, ink) = match style {
+        ButtonStyle::Tool(active) => (
+            8,
+            mix(
+                if active {
+                    Color32::from_rgb(66, 44, 91)
+                } else {
+                    Color32::TRANSPARENT
+                },
+                Color32::from_rgb(79, 59, 99),
+                hovered,
+            ),
+            if active {
+                Color32::from_rgb(222, 181, 255)
+            } else {
+                mix(COMPOSER_MUTED, Color32::WHITE, hovered)
+            },
+        ),
+        ButtonStyle::Selector => (
+            8,
+            mix(Color32::TRANSPARENT, Color32::from_rgb(69, 53, 86), hovered),
+            COMPOSER_MUTED,
+        ),
+        ButtonStyle::Send if !ui.is_enabled() => (
+            8,
+            Color32::from_rgb(65, 46, 83),
+            Color32::from_rgb(178, 154, 196),
+        ),
+        ButtonStyle::Send => (
+            8,
+            mix(
+                Color32::from_rgb(122, 68, 193),
+                Color32::from_rgb(149, 88, 214),
+                hovered,
+            ),
+            Color32::WHITE,
+        ),
+        ButtonStyle::Pill => (
+            16,
+            mix(
+                Color32::from_rgb(51, 37, 64),
+                Color32::from_rgb(72, 52, 92),
+                hovered,
+            ),
+            Color32::from_rgb(217, 178, 250),
+        ),
+    };
+    painter.rect_filled(rect, radius, fill);
+    if matches!(style, ButtonStyle::Pill) || response.has_focus() {
+        let border = if response.has_focus() {
+            Color32::from_rgb(190, 145, 242)
+        } else {
+            Color32::from_rgb(90, 69, 106)
+        };
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+    }
+    let icon_center = match style {
+        ButtonStyle::Pill => rect.left_center() + Vec2::new(19., 0.),
+        ButtonStyle::Selector => rect.right_center() - Vec2::new(17., 0.),
+        _ => rect.center(),
+    };
+    skin::icon(
+        painter,
+        Rect::from_center_size(icon_center, Vec2::splat(16.)),
+        icon,
+        ink,
+    );
+    if let Some(galley) = galley {
+        let x = rect.left()
+            + if matches!(style, ButtonStyle::Pill) {
+                32.
+            } else {
+                12.
+            };
+        let y = rect.center().y - galley.size().y / 2.;
+        painter.galley(Pos2::new(x, y), galley, skin::TEXT);
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
+fn composer_popup(ui: &Ui, anchor: &Response, name: &str, content: impl FnOnce(&mut Ui)) {
+    let id = Id::new(("chat-composer-popup", name));
+    if anchor.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(id));
+    }
+    egui::popup::popup_above_or_below_widget(
+        ui,
+        id,
+        anchor,
+        egui::AboveOrBelow::Above,
+        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            let width = if name == "mode" {
+                152.
+            } else {
+                ui.ctx().screen_rect().width().min(368.) - 16.
+            };
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = Vec2::splat(8.);
+            content(ui);
+        },
+    );
+}
+
+fn reference_extension(path: &str) -> String {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn valid_reference(path: &str) -> bool {
+    path.len() <= 240
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with(['.', ' '])
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._- ".contains(&byte))
+        })
+        && matches!(
+            reference_extension(path).as_str(),
+            "png"
+                | "jpeg"
+                | "jpg"
+                | "gif"
+                | "mp4"
+                | "webm"
+                | "txt"
+                | "md"
+                | "json"
+                | "lua"
+                | "luau"
+        )
 }
 
 fn stage_label(value: &str) -> &str {
@@ -89,6 +276,8 @@ impl Studio {
         self.chat.thread = value["thread"].as_i64();
         self.chat.message.clear();
         self.chat.references.clear();
+        self.chat.reference_draft.clear();
+        self.chat.reference_error = None;
         self.chat.analyze_images = false;
         self.chat.propose_script = false;
         self.chat.research.clear();
@@ -102,113 +291,455 @@ impl Studio {
     pub(super) fn company_chat(&mut self, ui: &mut Ui) {
         let threads = self.data("company_threads");
         let detail = self.data("company_thread");
-        skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Team, "Project Director");
-            ui.horizontal_wrapped(|ui| {
-                ui.label(skin::subtle(format!("Project · {}", self.project_name())));
-                let mut selected = self.chat.thread;
-                let selected_title = threads
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|row| row["id"].as_i64().is_some() && row["id"].as_i64() == selected)
-                    .and_then(|row| row["title"].as_str())
-                    .unwrap_or("New conversation");
-                egui::ComboBox::from_id_salt("ceo_conversation")
-                    .selected_text(selected_title)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut selected, None, "New conversation");
-                        for entry in threads.as_array().into_iter().flatten() {
-                            if let Some(id) = entry["id"].as_i64() {
-                                ui.selectable_value(&mut selected, Some(id), txt(entry, "title"));
-                            }
-                        }
+        let current =
+            detail["thread"].as_i64().is_some() && detail["thread"].as_i64() == self.chat.thread;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(8.);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Project Director").font(skin::font(16., true)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut selected = self.chat.thread;
+                    let selected_title = threads
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|row| row["id"].as_i64().is_some() && row["id"].as_i64() == selected)
+                        .and_then(|row| row["title"].as_str())
+                        .unwrap_or("New conversation");
+                    ui.scope(|ui| {
+                        let widgets = &mut ui.visuals_mut().widgets;
+                        widgets.inactive.bg_stroke = Stroke::NONE;
+                        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                        egui::ComboBox::from_id_salt("ceo_conversation")
+                            .width(ui.available_width().clamp(100., 216.))
+                            .truncate()
+                            .selected_text(
+                                RichText::new(selected_title).font(skin::font(12., false)),
+                            )
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut selected, None, "New conversation");
+                                for entry in threads.as_array().into_iter().flatten() {
+                                    if let Some(id) = entry["id"].as_i64() {
+                                        ui.selectable_value(
+                                            &mut selected,
+                                            Some(id),
+                                            txt(entry, "title"),
+                                        );
+                                    }
+                                }
+                            });
                     });
-                if selected != self.chat.thread {
-                    self.chat.thread = selected;
-                    self.chat.image = None;
-                    self.cache.remove("company_thread");
-                    self.refresh_chat();
-                }
+                    if selected != self.chat.thread {
+                        self.chat.thread = selected;
+                        self.chat.image = None;
+                        self.cache.remove("company_thread");
+                        self.refresh_chat();
+                    }
+                });
             });
-            let current = detail["thread"].as_i64().is_some()
-                && detail["thread"].as_i64() == self.chat.thread;
             if current {
                 self.chat_transcript(ui, &detail);
             }
+            self.chat_composer(ui, &detail, current);
+        });
+    }
 
-            ui.separator();
-            let composer = if self.chat.thread.is_some() {
-                "Send a correction or follow-up for this mission"
-            } else {
-                "What should DRZ Collective work on?"
-            };
-            ui.add(
-                egui::TextEdit::multiline(&mut self.chat.message)
-                    .hint_text(composer)
-                    .desired_width(ui.available_width())
-                    .desired_rows(4)
-                    .char_limit(1400),
-            );
-            if self.chat.message.is_empty() && !current {
-                ui.horizontal_wrapped(|ui|{
-                    for (label,brief) in [("Improve visuals","Inspect my game and propose improvements to its visuals."),("Review combat","Review the combat system and coordinate animation, VFX and audio improvements."),("Investigate a bug","Help me diagnose a bug in my Roblox project. ")]{
-                        if ui.button(label).clicked(){self.chat.message=brief.into();}
-                    }
+    fn chat_composer(&mut self, ui: &mut Ui, detail: &Value, current: bool) {
+        let paint = ui.painter().add(Shape::Noop);
+        let prompt_id = ui.id().with("company-prompt");
+        let mut surface = egui::Frame::new().inner_margin(16).begin(ui);
+        let body = &mut surface.content_ui;
+        let has_focus = body.memory(|mem| mem.has_focus(prompt_id));
+        let shortcut = has_focus
+            && body
+                .input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        let prompt = if self.chat.thread.is_some() {
+            "Send a follow-up to the company…"
+        } else {
+            "What should we build together?"
+        };
+        let max_prompt_height = if body.ctx().screen_rect().height() < 680. {
+            112.
+        } else {
+            152.
+        };
+        let edit = egui::ScrollArea::vertical()
+            .id_salt("composer-growth")
+            .max_height(max_prompt_height)
+            .min_scrolled_height(max_prompt_height)
+            .auto_shrink([false, true])
+            .show(body, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.chat.message)
+                        .id(prompt_id)
+                        .hint_text(RichText::new(prompt).color(COMPOSER_MUTED))
+                        .font(egui::FontId::proportional(16.))
+                        .margin(egui::Margin::ZERO)
+                        .frame(false)
+                        .desired_width(ui.available_width())
+                        .desired_rows(2)
+                        .char_limit(1400),
+                )
+            })
+            .inner;
+        self.composer_references(body);
+        let ready = !self.chat.message.trim().is_empty()
+            && self.pending == 0
+            && (self.chat.thread.is_none() || current);
+        let mut send = false;
+        if body.available_width() < 248. {
+            self.composer_tools(body);
+            body.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                send = self.composer_send(ui, ready, current);
+            });
+        } else {
+            body.horizontal(|ui| {
+                self.composer_tools(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    send = self.composer_send(ui, ready, current);
                 });
-            }
-            ui.collapsing("Reference attachments and public research", |ui| {
+            });
+        }
+        let rect = surface.end(ui).rect;
+        let focus = ui.ctx().animate_bool_with_time(
+            prompt_id.with("focus-ring"),
+            edit.has_focus(),
+            if self.animate { 0.16 } else { 0. },
+        );
+        let base = mix(
+            Color32::from_rgb(42, 30, 48),
+            Color32::from_rgb(29, 25, 44),
+            self.evening,
+        );
+        ui.painter().set(
+            paint,
+            Shape::Vec(vec![
+                Shape::rect_filled(
+                    rect.translate(Vec2::new(0., 4.)),
+                    18,
+                    Color32::from_black_alpha(65),
+                ),
+                Shape::rect_filled(
+                    rect.expand(2.),
+                    20,
+                    Color32::from_rgba_unmultiplied(174, 122, 250, (focus * 30.) as u8),
+                ),
+                Shape::mesh(skin::gradient(rect, 18., |pos| {
+                    let y = ((pos.y - rect.top()) / rect.height()).clamp(0., 1.);
+                    mix(base, Color32::from_rgb(24, 20, 36), y * 0.48)
+                })),
+                Shape::rect_stroke(
+                    rect,
+                    18,
+                    Stroke::new(
+                        1.0_f32,
+                        mix(
+                            Color32::from_rgb(101, 76, 112),
+                            Color32::from_rgb(190, 145, 242),
+                            focus,
+                        ),
+                    ),
+                    StrokeKind::Inside,
+                ),
+            ]),
+        );
+
+        if ready && (send || shortcut) {
+            let mode = [
+                "auto", "economy", "team", "quality", "creative", "debug", "review",
+            ][self.chat.mode];
+            let query = self.chat.research.trim();
+            self.send("company_message", "/v1/company/chat", Some(json!({
+                "instruction":self.chat.message,"mode":mode,
+                "thread":self.chat.thread,"expected_revision":current.then(|| detail["revision"].as_i64()).flatten(),
+                "references":self.chat.references,"research_query":(!query.is_empty()).then_some(query),
+                "inspect_studio":self.chat.inspect_studio,"analyze_images":self.chat.analyze_images,"propose_script":self.chat.propose_script
+            })));
+        }
+        if self.chat.message.is_empty() && self.chat.thread.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                for (icon, label, brief) in [
+                    (Icon::Sparkle, "Improve visuals", "Inspect my game and propose improvements to its visuals."),
+                    (Icon::Game, "Review combat", "Review the combat system and coordinate animation, VFX and audio improvements."),
+                    (Icon::Activity, "Investigate a bug", "Help me diagnose a bug in my Roblox project. "),
+                ] {
+                    if composer_button(ui, icon, label, Some(label), ButtonStyle::Pill, self.animate).clicked() {
+                        self.chat.message = brief.into();
+                        edit.request_focus();
+                    }
+                }
+            });
+        }
+    }
+
+    fn composer_tools(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let attachment = composer_button(
+                ui,
+                Icon::Paperclip,
+                "Attach project files",
+                None,
+                ButtonStyle::Tool(!self.chat.references.is_empty()),
+                self.animate,
+            );
+            composer_popup(ui, &attachment, "references", |ui| {
+                self.reference_picker(ui, false);
                 ui.checkbox(
                     &mut self.chat.propose_script,
-                    "Request a proposed edit to one attached short Luau script",
+                    "Propose an edit to one attached Luau script",
+                );
+            });
+            let image = composer_button(
+                ui,
+                Icon::Image,
+                "Image and video references",
+                None,
+                ButtonStyle::Tool(self.chat.analyze_images),
+                self.animate,
+            );
+            composer_popup(ui, &image, "media", |ui| {
+                ui.label(RichText::new("Image and video references").font(skin::font(14., true)));
+                ui.checkbox(
+                    &mut self.chat.analyze_images,
+                    "Analyze images and opening frames",
+                )
+                .on_hover_text("Supports project PNG, JPEG, GIF, MP4 and WebM files.");
+                self.reference_picker(ui, true);
+            });
+            let research = composer_button(
+                ui,
+                Icon::Search,
+                "Research and Studio context",
+                None,
+                ButtonStyle::Tool(
+                    !self.chat.research.trim().is_empty() || self.chat.inspect_studio,
+                ),
+                self.animate,
+            );
+            composer_popup(ui, &research, "research", |ui| {
+                ui.label(RichText::new("Research and Studio").font(skin::font(14., true)));
+                ui.label(RichText::new("Public research query").color(COMPOSER_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.chat.research)
+                        .desired_width(ui.available_width())
+                        .char_limit(300)
+                        .hint_text("Optional query for the Researcher"),
                 );
                 ui.checkbox(
                     &mut self.chat.inspect_studio,
-                    "Inspect Studio status and configured project reads",
+                    "Inspect Studio and configured project files",
                 );
-                ui.checkbox(
-                    &mut self.chat.analyze_images,
-                    "Analyze attached images or the opening frames of a GIF, MP4 or WebM",
-                );
-                ui.label("Project PNG, JPEG or text paths · One per line");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.chat.references)
-                        .hint_text("references/lighting.png")
-                        .desired_rows(2)
-                        .char_limit(1000),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.chat.research)
-                        .char_limit(300)
-                        .hint_text("Optional public query sent to Researcher"),
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                let modes = ["Auto","Quick","Studio","Deep","Creative","Debug","Review"];
-                egui::ComboBox::from_id_salt("company_operating_mode")
-                    .selected_text(modes[self.chat.mode]).show_ui(ui, |ui| {
-                        for (id, name) in modes.into_iter().enumerate() {
-                            ui.selectable_value(&mut self.chat.mode,id,name);
-                        }
-                    });
-                let ready = !self.chat.message.trim().is_empty() && self.pending == 0
-                    && (self.chat.thread.is_none() || current);
-                if ui.add_enabled_ui(ready, |ui| {
-                    skin::button(ui, Icon::Arrow, if current { "Send follow-up" } else { "Send to company" }, true)
-                }).inner.clicked() {
-                    let mode = ["auto","economy","team","quality","creative","debug","review"][self.chat.mode];
-                    let paths: Vec<_> = self.chat.references.lines().map(str::trim).filter(|s| !s.is_empty())
-                        .map(|s| s.replace('\\', "/")).collect();
-                    let query = self.chat.research.trim();
-                    self.send("company_message", "/v1/company/chat", Some(json!({
-                        "instruction":self.chat.message,"mode":mode,
-                        "thread":self.chat.thread,"expected_revision":current.then(|| detail["revision"].as_i64()).flatten(),
-                        "references":paths,"research_query":(!query.is_empty()).then_some(query),
-                        "inspect_studio":self.chat.inspect_studio,"analyze_images":self.chat.analyze_images,"propose_script":self.chat.propose_script
-                    })));
-                }
             });
         });
+    }
+
+    fn composer_send(&mut self, ui: &mut Ui, ready: bool, current: bool) -> bool {
+        let label = if current {
+            "Send follow-up"
+        } else {
+            "Send to company"
+        };
+        let tooltip = format!("{label} · Ctrl/⌘+Enter");
+        let response = ui
+            .add_enabled_ui(ready, |ui| {
+                composer_button(
+                    ui,
+                    Icon::Send,
+                    &tooltip,
+                    None,
+                    ButtonStyle::Send,
+                    self.animate,
+                )
+            })
+            .inner;
+        let modes = [
+            "Auto", "Quick", "Studio", "Deep", "Creative", "Debug", "Review",
+        ];
+        let mode = composer_button(
+            ui,
+            Icon::Chevron,
+            "Development mode",
+            Some(modes[self.chat.mode]),
+            ButtonStyle::Selector,
+            self.animate,
+        );
+        composer_popup(ui, &mode, "mode", |ui| {
+            ui.label(RichText::new("Development mode").font(skin::font(14., true)));
+            for (id, name) in modes.into_iter().enumerate() {
+                if ui.selectable_value(&mut self.chat.mode, id, name).clicked() {
+                    ui.memory_mut(|mem| mem.close_popup());
+                }
+            }
+        });
+        response.clicked()
+    }
+
+    fn reference_picker(&mut self, ui: &mut Ui, media_only: bool) {
+        if !media_only {
+            ui.label(RichText::new("Attach from project").font(skin::font(14., true)));
+        }
+        let edit = ui.add(
+            egui::TextEdit::multiline(&mut self.chat.reference_draft)
+                .hint_text("Find files or paste project paths")
+                .desired_width(ui.available_width())
+                .desired_rows(2)
+                .char_limit(1000),
+        );
+        if edit.changed() {
+            self.chat.reference_error = None;
+        }
+        let query = self.chat.reference_draft.trim().replace('\\', "/");
+        let listed = self.cache.get("inventory").and_then(Value::as_array);
+        let mut selected = None;
+        if let Some(files) = listed.filter(|_| !query.contains('\n')) {
+            let filter = query.to_lowercase();
+            let mut matches = files
+                .iter()
+                .filter_map(|file| {
+                    let path = file["path"].as_str()?.replace('\\', "/");
+                    let media = matches!(
+                        reference_extension(&path).as_str(),
+                        "png" | "jpeg" | "jpg" | "gif" | "mp4" | "webm"
+                    );
+                    (valid_reference(&path)
+                        && (!media_only || media)
+                        && !self.chat.references.contains(&path)
+                        && path.to_lowercase().contains(&filter)
+                        && file["bytes"]
+                            .as_u64()
+                            .is_some_and(|size| size <= 8 * 1024 * 1024))
+                    .then_some(path)
+                })
+                .peekable();
+            if matches.peek().is_some() {
+                egui::ScrollArea::vertical()
+                    .id_salt("reference-results")
+                    .max_height(112.)
+                    .show(ui, |ui| {
+                        for path in matches {
+                            if ui
+                                .add(egui::Button::new(&path).frame(false).truncate())
+                                .clicked()
+                            {
+                                selected = Some(path);
+                            }
+                        }
+                    });
+            }
+        }
+        ui.label(
+            RichText::new(format!(
+                "{} of 4 attached · Paths go on separate lines",
+                self.chat.references.len()
+            ))
+            .color(COMPOSER_MUTED)
+            .size(12.),
+        );
+        let add_paths = ui
+            .add_enabled(!query.is_empty(), egui::Button::new("Add paths"))
+            .clicked();
+        let paths = match selected {
+            Some(path) => vec![path],
+            None if add_paths => query
+                .lines()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            None => Vec::new(),
+        };
+        if !paths.is_empty() {
+            self.chat.reference_error = self.add_chat_references(paths).err();
+            if self.chat.reference_error.is_none() {
+                self.chat.reference_draft.clear();
+                ui.memory_mut(|mem| mem.close_popup());
+            }
+        }
+        if let Some(error) = &self.chat.reference_error {
+            ui.colored_label(skin::RED, error);
+        }
+    }
+
+    fn add_chat_references(&mut self, paths: Vec<String>) -> Result<(), String> {
+        let mut references = self.chat.references.clone();
+        for path in paths {
+            if !valid_reference(&path) {
+                return Err("Use a relative project path and a supported file type.".into());
+            }
+            if !references.contains(&path) {
+                references.push(path);
+            }
+        }
+        if references.len() > 4 {
+            return Err("A message can contain up to four references.".into());
+        }
+        self.chat.references = references;
+        Ok(())
+    }
+
+    fn composer_references(&mut self, ui: &mut Ui) {
+        if self.chat.references.is_empty() {
+            return;
+        }
+        let project = self.data("project");
+        let root = Path::new(project["project"].as_str().unwrap_or_default());
+        let mut remove = None;
+        ui.horizontal_wrapped(|ui| {
+            for (index, path) in self.chat.references.iter().enumerate() {
+                let preview = matches!(reference_extension(path).as_str(), "png" | "jpg" | "jpeg");
+                let thumbnail = preview.then(|| self.gallery.image(root, path)).flatten();
+                egui::Frame::new()
+                    .corner_radius(8)
+                    .inner_margin(4)
+                    .fill(Color32::from_rgb(53, 39, 67))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (tile, _) =
+                                ui.allocate_exact_size(Vec2::splat(32.), Sense::hover());
+                            if let Some(texture) = thumbnail {
+                                skin::cover(ui.painter(), tile, 6., texture);
+                            } else {
+                                skin::icon(
+                                    ui.painter(),
+                                    tile.shrink(8.),
+                                    if preview {
+                                        Icon::Image
+                                    } else {
+                                        Icon::Paperclip
+                                    },
+                                    COMPOSER_MUTED,
+                                );
+                            }
+                            let filename = path.rsplit('/').next().unwrap_or(path);
+                            ui.allocate_ui(
+                                Vec2::new(ui.available_width().clamp(48., 120.), 16.),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(filename).size(12.))
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(path);
+                                },
+                            );
+                            if composer_button(
+                                ui,
+                                Icon::Close,
+                                "Remove attachment",
+                                None,
+                                ButtonStyle::Tool(false),
+                                self.animate,
+                            )
+                            .clicked()
+                            {
+                                remove = Some(index);
+                            }
+                        });
+                    });
+            }
+        });
+        if let Some(index) = remove {
+            self.chat.references.remove(index);
+        }
     }
 
     fn chat_transcript(&mut self, ui: &mut Ui, detail: &Value) {

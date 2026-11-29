@@ -24,6 +24,11 @@ pub enum Icon {
     Folder,
     Settings,
     Plus,
+    Paperclip,
+    Sparkle,
+    Chevron,
+    Send,
+    Close,
     Play,
     Arrow,
     Refresh,
@@ -46,16 +51,16 @@ pub fn configure(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     for (name, bytes) in [
         (
-            "inter",
-            include_bytes!("desktop_assets/Inter-Regular.ttf").as_slice(),
+            "jakarta",
+            include_bytes!("desktop_assets/PlusJakartaSans-Regular.ttf").as_slice(),
         ),
         (
-            "inter-semibold",
-            include_bytes!("desktop_assets/Inter-Semibold.ttf").as_slice(),
+            "jakarta-medium",
+            include_bytes!("desktop_assets/PlusJakartaSans-Medium.ttf").as_slice(),
         ),
         (
-            "inter-bold",
-            include_bytes!("desktop_assets/Inter-Bold.ttf").as_slice(),
+            "jakarta-semibold",
+            include_bytes!("desktop_assets/PlusJakartaSans-Semibold.ttf").as_slice(),
         ),
     ] {
         fonts
@@ -66,8 +71,8 @@ pub fn configure(ctx: &egui::Context) {
         .families
         .get_mut(&FontFamily::Proportional)
         .unwrap()
-        .insert(0, "inter".into());
-    for name in ["inter-semibold", "inter-bold"] {
+        .insert(0, "jakarta".into());
+    for name in ["jakarta-medium", "jakarta-semibold"] {
         let mut family = vec![name.into()];
         family.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
         fonts.families.insert(FontFamily::Name(name.into()), family);
@@ -123,7 +128,7 @@ pub fn configure(ctx: &egui::Context) {
 pub fn font(size: f32, bold: bool) -> FontId {
     FontId::new(
         size,
-        FontFamily::Name(if bold { "inter-bold" } else { "inter-semibold" }.into()),
+        FontFamily::Name(if bold { "jakarta-semibold" } else { "jakarta-medium" }.into()),
     )
 }
 
@@ -659,6 +664,22 @@ pub fn icon(p: &egui::Painter, r: Rect, glyph: Icon, color: Color32) {
             circle(12., 12., 9.);
             path(&[(7., 12.), (17., 12.)]);
             path(&[(12., 7.), (12., 17.)]);
+        }
+        Paperclip => path(&[
+            (8., 13.), (14., 7.), (16., 7.), (17., 9.), (16., 11.), (9., 18.),
+            (6., 18.), (4., 16.), (4., 13.), (13., 4.), (17., 3.), (20., 5.),
+            (21., 8.), (20., 11.), (11., 20.),
+        ]),
+        Sparkle => path(&[(12., 2.), (15., 9.), (22., 12.), (15., 15.), (12., 22.),
+            (9., 15.), (2., 12.), (9., 9.), (12., 2.)]),
+        Chevron => path(&[(6., 9.), (12., 15.), (18., 9.)]),
+        Send => {
+            path(&[(12., 20.), (12., 4.)]);
+            path(&[(5., 11.), (12., 4.), (19., 11.)]);
+        }
+        Close => {
+            path(&[(6., 6.), (18., 18.)]);
+            path(&[(18., 6.), (6., 18.)]);
         }
         Play => path(&[(7., 4.), (20., 12.), (7., 20.), (7., 4.)]),
         Arrow => {
