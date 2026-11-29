@@ -544,6 +544,32 @@ def check_checkpoints(req, folder):
         print("Real Luau compiler detected invalid syntax and verified the restored source")
     print("Scoped checkpoints, stale restore rejection and physically isolated lab file copy passed")
 
+def check_workspace_selection(req, folder):
+    profile = folder / "workspace.json"
+    project = folder / "Other Game"
+    vault = folder / "vault"
+    project.mkdir()
+    req("/v1/projects/next", {"project": "relative", "vault": str(vault)}, status=400)
+    saved = req("/v1/projects/next", {"project": str(project), "vault": str(vault)})
+    assert saved["state"] == "saved_for_next_launch", saved
+    persisted = json.loads(profile.read_text(encoding="utf-8"))
+    for key, directory in (("project", project), ("vault", vault)):
+        # Rust canonicalization can emit \\?\ paths on Windows. Check the
+        # actual directory identity instead of comparing path spellings.
+        assert Path(saved[key]).is_absolute() and Path(saved[key]).samefile(directory), saved
+        assert Path(persisted[key]).is_absolute() and Path(persisted[key]).samefile(directory), persisted
+
+    # A canonical path from the API must round-trip through workspace selection.
+    alias = req("/v1/projects/next", persisted)
+    assert Path(alias["project"]).samefile(project), alias
+    nested = project / "Notes"
+    nested.mkdir()
+    before = profile.read_bytes()
+    req("/v1/projects/next", {"project": str(project), "vault": str(nested)}, status=400)
+    req("/v1/projects/next", {"project": str(project), "vault": str(project)}, status=400)
+    assert profile.read_bytes() == before
+    assert Path(req("/v1/project")["project"]).samefile(folder / "project")
+
 
 def main():
     binary = Path(sys.argv[1]).resolve()
@@ -558,11 +584,7 @@ def main():
             assert 0 <= resource["cpu_percent"] <= 100, resource
             assert 0 < resource["available_ram_bytes"] <= resource["system_ram_bytes"], resource
             assert req("/v1/queue/pause", {"paused": True})["paused"]
-            req("/v1/projects/next",{"project":"relative","vault":str(folder/"vault")},status=400)
-            next_project=folder/"Other Game"; next_project.mkdir()
-            req("/v1/projects/next",{"project":str(next_project),"vault":str(folder/"vault")})
-            assert Path(json.loads((folder/"workspace.json").read_text())["project"])==next_project.resolve()
-            assert Path(req("/v1/project")["project"])==folder/"project"
+            check_workspace_selection(req, folder)
             check_checkpoints(req, folder)
             note = {"id": "movement", "markdown": "Verified collision with [[Traversal]]."}
             saved = req("/v1/memory/verified", note)

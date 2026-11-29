@@ -18,10 +18,29 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $program 'DRZCollective.ico'))) {
         throw 'DRZ Collective icon was missing from the installed application'
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $program 'licenses\PlusJakartaSans-OFL.txt'))) {
+        throw 'The bundled font license was missing from the installed application'
+    }
     # Exercise both execution modes without launching external services.
     Run-Checked $app '--check'
     Run-Checked $app '--mock --check'
     Run-Checked $app '--check'
+    $workspace = Join-Path $env:AE_LAUNCHER_DATA 'Workspace'
+    $workspaceData = Join-Path $workspace 'Projects'
+    $profile = Join-Path $workspace 'workspace.json'
+    $project = (New-Item -ItemType Directory -Path (Join-Path $root 'Other Game')).FullName
+    $vault = (New-Item -ItemType Directory -Path (Join-Path $root 'Other Vault')).FullName
+    $initialCount = @(Get-ChildItem -Directory -LiteralPath $workspaceData).Count
+    @{ project = $project; vault = $vault } | ConvertTo-Json | Set-Content -LiteralPath $profile -Encoding utf8NoBOM
+    Run-Checked $app '--check'
+    if (@(Get-ChildItem -Directory -LiteralPath $workspaceData).Count -ne ($initialCount + 1)) {
+        throw 'The saved workspace did not get an isolated data directory'
+    }
+    @{ project = ('\\?\' + $project); vault = ('\\?\' + $vault) } | ConvertTo-Json | Set-Content -LiteralPath $profile -Encoding utf8NoBOM
+    Run-Checked $app '--check'
+    if (@(Get-ChildItem -Directory -LiteralPath $workspaceData).Count -ne ($initialCount + 1)) {
+        throw 'A verbatim Windows path changed the workspace identity'
+    }
     $python = Join-Path $program 'runtime\python.exe'
     Run-Checked $python '-I -c "import json, ssl, sqlite3, subprocess; print(ssl.OPENSSL_VERSION)"'
     $note = Join-Path $env:AE_LAUNCHER_DATA 'Workspace\Vault\installer-verification.md'

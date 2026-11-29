@@ -48,7 +48,10 @@ def install_runtime(source, target):
 
 def copy_licenses(metadata, target):
     target.mkdir()
-    shutil.copyfile(ROOT / "src/desktop_assets/Inter-OFL.txt", target / "Inter-OFL.txt")
+    shutil.copyfile(
+        ROOT / "src/desktop_assets/PlusJakartaSans-OFL.txt",
+        target / "PlusJakartaSans-OFL.txt",
+    )
     cargo = json.loads(metadata.read_text(encoding="utf-8-sig"))
     notices = []
     for package in cargo["packages"]:

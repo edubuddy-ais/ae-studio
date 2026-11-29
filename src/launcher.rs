@@ -222,15 +222,15 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             let _ = ui.wait();
             return Err(error.into());
         }
-        let status = ui.wait()?;
-        if !status.success() {
-            return Err("DRZ Collective closed unexpectedly".into());
-        }
+        let status = ui.wait();
         let _ = client
             .post(format!("{base_url}/v1/emergency-stop"))
             .bearer_auth(&key)
             .json(&serde_json::json!({}))
             .send();
+        if !status?.success() {
+            return Err("DRZ Collective closed unexpectedly".into());
+        }
     }
     Ok(())
 }
