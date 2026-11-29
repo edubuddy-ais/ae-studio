@@ -2,7 +2,7 @@
 use super::*;
 use std::io::Read;
 
-fn workspace(a: &App) -> ResultApi<String> {
+pub(crate) fn workspace(a: &App) -> ResultApi<String> {
     Ok(a.project
         .canonicalize()
         .map_err(internal)?

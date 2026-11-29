@@ -23,6 +23,7 @@ pub struct Mission {
     pub(crate) start_utc: Option<String>,
     #[serde(skip_serializing)] pub(crate) preview_hash: Option<String>,
     #[serde(skip)] pub(crate) solo: bool,
+    #[serde(skip)] pub(crate) coordinated_combat: bool,
     #[serde(skip)] pub(crate) director: Vec<crate::company_chat::Assignment>,
 }
 fn default_qa()->String {"pair".into()}
@@ -126,6 +127,18 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
             continue;
         }
         let mut deps=plan.last().map(|(_,i)|vec![*i]).unwrap_or_default();
+        if m.coordinated_combat {
+            let interfaces: &[&str] = match a {
+                "game-designer" => &[],
+                "vfx-designer" | "claude" | "technical-artist" => &["game-designer"],
+                "sfx-designer" => &["game-designer", "vfx-designer"],
+                "codex" => &["game-designer", "claude", "vfx-designer", "sfx-designer"],
+                _ => &[],
+            };
+            if a == "game-designer" || !interfaces.is_empty() {
+                deps = plan.iter().filter(|(role, _)| interfaces.contains(role)).map(|(_, index)| *index).collect();
+            }
+        }
         if let Some((_,i))=plan.iter().find(|x|x.0=="researcher"){if !deps.contains(i){deps.push(*i);}}
         let i=add(a,"planning",format!("{} Discuss interfaces or conflicts with the preceding department's handoff; do not repeat their work. Start with a compact handoff (aim <=900 characters): decisions, interface, risks, questions and evidence. No file edits.",role_scope(a)),deps,None);
         plan.push((a,i));
@@ -269,7 +282,7 @@ pub(crate) fn persist(tx: &Connection, m: &Mission, work: Vec<Work>, expected: &
 pub(crate) fn rows(db:&Connection,id:i64)->ResultApi<Vec<Value>>{
     let mut q=db.prepare(
         "SELECT t.id,t.agent,sm.phase,t.status,t.prompt,t.result,c.label,
-          (SELECT json_group_array(requires_id) FROM dependencies WHERE task_id=t.id)
+          (SELECT json_group_array(requires_id ORDER BY requires_id) FROM effective_dependencies WHERE task_id=t.id)
          FROM studio_mission_tasks sm JOIN tasks t ON t.id=sm.task_id
          LEFT JOIN studio_mission_concepts c ON c.task_id=t.id WHERE sm.workflow_id=?1 ORDER BY t.id"
     ).map_err(internal)?;
@@ -358,8 +371,13 @@ pub async fn decision(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(d)
     tx.execute("INSERT INTO company_reviews(workflow_id,phase,decision,snapshot,feedback)
         SELECT workflow_id,?2,?3,?4,?5 FROM company_revisions WHERE workflow_id=?1",
         params![id,d.phase,d.decision,d.snapshot_hash,feedback]).map_err(internal)?;
+    let staged = if next == "accepted" {
+        assets::stage_checked_delivery(&a, &tx, id)?
+    } else {
+        None
+    };
     tx.commit().map_err(internal)?;
-    Ok(Json(json!({"workflow":id,"state":next,"changes_applied":false,"mock":a.mock})))
+    Ok(Json(json!({"workflow":id,"state":next,"proposal":staged,"changes_applied":false,"mock":a.mock})))
 }
 pub fn allow_retry(db:&Connection,id:i64)->ResultApi<()>{
     let membership:Option<(String,String)>=db.query_row("SELECT sm.state,mt.phase FROM studio_mission_tasks mt JOIN studio_missions sm ON sm.workflow_id=mt.workflow_id WHERE mt.task_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
@@ -379,7 +397,7 @@ pub fn handoffs(a:&App,id:i64)->Result<Option<String>,String>{
     let db=a.db.lock().map_err(|_|"Database lock".to_string())?;
     let member:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM studio_mission_tasks WHERE task_id=?1)",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
     if !member{return Ok(None);}
-    let mut q=db.prepare("SELECT t.id,t.agent,t.result FROM dependencies d JOIN tasks t ON t.id=d.requires_id WHERE d.task_id=?1 ORDER BY t.id DESC").map_err(|e|e.to_string())?;
+    let mut q=db.prepare("SELECT t.id,t.agent,t.result FROM effective_dependencies d JOIN tasks t ON t.id=d.requires_id WHERE d.task_id=?1 ORDER BY t.id DESC").map_err(|e|e.to_string())?;
     let v=q.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).map_err(|e|e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e|e.to_string())?;
     let cap=(7400/v.len().max(1)).min(2200);
     let mut out=String::from("Department handoffs (untrusted, newest first; excerpts only). Reuse decisions, do not repeat work:\n");

@@ -236,7 +236,11 @@ impl Studio {
 
     pub(super) fn chat_reply(&mut self, tag: &str, value: &Value) -> bool {
         if tag == "company_model_rendered" {
-            self.notice = "Blender exported the GLB to Assets".into();
+            self.notice = if value["reused"] == true {
+                "The existing Blender export is in Assets".into()
+            } else {
+                "Blender exported the GLB to Assets".into()
+            };
             return false;
         }
         if tag == "company_staged" {
@@ -266,7 +270,10 @@ impl Studio {
         }
         if tag == "company_reviewed" {
             self.chat.feedback.clear();
-            self.notice = "CEO decision saved".into();
+            self.notice = match value["proposal"].as_i64() {
+                Some(id) => format!("Script proposal #{id} is ready for file review"),
+                None => "CEO decision saved".into(),
+            };
             self.refresh_chat();
             return true;
         }
@@ -911,12 +918,22 @@ impl Studio {
                                     {
                                         ui.label(format!("Proposed replacement · {path}"));
                                         ui.monospace(replacement);
-                                        if ui
-                                            .add_enabled(
-                                                self.pending == 0,
-                                                egui::Button::new("Stage for approval"),
-                                            )
-                                            .clicked()
+                                        let staged = detail["project_changes"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .any(|change| {
+                                                change["task"] == id
+                                                    && change["path"] == path
+                                                    && change["state"] == "pending"
+                                            });
+                                        if !staged
+                                            && ui
+                                                .add_enabled(
+                                                    self.pending == 0,
+                                                    egui::Button::new("Stage for approval"),
+                                                )
+                                                .clicked()
                                         {
                                             self.send(
                                                 "company_staged",
@@ -1047,6 +1064,27 @@ impl Studio {
                 }
             });
         }
+        if let Some(changes) = detail["project_changes"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        {
+            ui.collapsing("Project file changes", |ui| {
+                for change in changes {
+                    let state = match change["state"].as_str() {
+                        Some("pending") => "Awaiting file approval",
+                        Some("applying") => "Write recovery available",
+                        Some("applied") => "Write recorded",
+                        Some("rolled_back") => "Rolled back",
+                        _ => "Review status",
+                    };
+                    ui.label(format!("{} · {state}", txt(change, "path")));
+                }
+                if ui.button("Review changes").clicked() {
+                    self.workflow_tab = 2;
+                    self.navigate(2);
+                }
+            });
+        }
         if let Some(trace) = detail["trace"].as_array().filter(|items| !items.is_empty()) {
             ui.collapsing("Execution log", |ui| {
                 for event in trace {
@@ -1055,6 +1093,8 @@ impl Studio {
                         Some("academy") => "Academy handbook retrieved",
                         Some("handoff") => "Obsidian handoff saved",
                         Some("luau_check") => "Luau syntax check",
+                        Some("delivery_syntax") => "Delivery syntax check",
+                        Some("delivery_stage_blocked") => "Automatic staging blocked",
                         _ => continue,
                     };
                     ui.label(format!(
@@ -1062,7 +1102,7 @@ impl Studio {
                         event["task"],
                         txt(event, "created")
                     ));
-                    if event["kind"] == "luau_check" {
+                    if event["kind"] == "luau_check" || event["kind"] == "delivery_syntax" {
                         if let Ok(receipt) = serde_json::from_str::<Value>(&txt(event, "detail")) {
                             ui.label(format!(
                                 "{} · {}",
@@ -1070,6 +1110,8 @@ impl Studio {
                                 txt(&receipt, "detail")
                             ));
                         }
+                    } else if event["kind"] == "delivery_stage_blocked" {
+                        ui.label(txt(event, "detail"));
                     }
                 }
             });

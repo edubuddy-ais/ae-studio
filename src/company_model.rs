@@ -52,6 +52,24 @@ pub struct Approval {
     revision: String,
 }
 
+fn exported_glb(a: &App, source: &str) -> ResultApi<Vec<u8>> {
+    let path = roblox_upload::path(a, source)?;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(internal)?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(internal)?;
+    if bytes.len() < 20
+        || bytes.len() > 8 * 1024 * 1024
+        || &bytes[..8] != b"glTF\x02\x00\x00\x00"
+        || bytes[8..12] != (bytes.len() as u32).to_le_bytes()
+    {
+        return Err(bad("Expected a complete Blender GLB under 8 MiB"));
+    }
+    Ok(bytes)
+}
+
 pub async fn render(
     State(a): State<App>,
     headers: HeaderMap,
@@ -72,6 +90,29 @@ pub async fn render(
             StatusCode::CONFLICT,
             "Blender recipe changed. Review the current recipe.".into(),
         ));
+    }
+    // Accepted deliveries are immutable. Reuse a prior export only while
+    // its file still matches the project-scoped receipt.
+    let cached = {
+        let db = a.db.lock().map_err(internal)?;
+        db.query_row(
+            "SELECT source,digest FROM generated_assets WHERE owner='claude' AND origin=?1
+             AND source LIKE 'model/%' AND project=?2 ORDER BY id DESC LIMIT 1",
+            params![task, generated_assets::workspace(&a)?],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(internal)?
+    };
+    if let Some((source, digest)) = cached {
+        if let Ok(bytes) = exported_glb(&a, &source) {
+            if hex::encode(Sha256::digest(&bytes)) == digest {
+                return Ok(Json(json!({
+                    "task":task,"source":source,"bytes":bytes.len(),"format":"GLB",
+                    "runtime_verified":false,"reused":true
+                })));
+            }
+        }
     }
     let data = root().canonicalize().map_err(internal)?;
     let mut nonce = [0; 12];
@@ -114,18 +155,9 @@ pub async fn render(
     let source = receipt["source"]
         .as_str()
         .ok_or_else(|| bad("Missing Blender output"))?;
-    let path = roblox_upload::path(&a, source)?;
-    let mut bytes = Vec::new();
-    fs::File::open(&path)
-        .map_err(internal)?
-        .take(8 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(internal)?;
-    if !bytes.starts_with(b"glTF") || bytes.len() > 8 * 1024 * 1024 {
-        return Err(bad("Expected an exported GLB under 8 MiB"));
-    }
+    let bytes = exported_glb(&a, source)?;
     generated_assets::record(&a, source, "claude", task, &bytes)?;
     Ok(Json(
-        json!({"task":task,"source":source,"bytes":bytes.len(),"format":"GLB","runtime_verified":false}),
+        json!({"task":task,"source":source,"bytes":bytes.len(),"format":"GLB","runtime_verified":false,"reused":false}),
     ))
 }

@@ -82,7 +82,9 @@ def fixture_gateway():
                 response += "\nAE_ASSISTANCE "+json.dumps({
                     "expertise":"qa-engineer","reason":"Loop prevention test",
                     "context":"Resource scope","deliverable":"Additional advice","estimated_requests":1})
-            if isinstance(raw, str) and raw.startswith("Role: qa-engineer.") and "DirectorParallelFixture" in raw and "Review the supplied implementation" in prompt:
+            if (isinstance(raw, str) and raw.startswith("Role: qa-engineer.")
+                    and any(marker in raw for marker in ("DirectorParallelFixture", "LocalQaFixture"))
+                    and "Review the supplied implementation" in prompt):
                 import re
                 prior = re.search(r"\nartist task (\d+):", raw)
                 if prior:
@@ -108,7 +110,7 @@ def live_backend(binary, folder, gateway_port):
     env = dict(os.environ, NEXUS_DATA=str(folder), NEXUS_PORT=str(port), NEXUS_MOCK="0",
                NEXUS_PROJECT=str(folder/"project"), NEXUS_VAULT=str(folder/"vault"),
                NEXUS_KNOWLEDGE=str(folder/"knowledge"), NEXUS_FREELLMAPI_PORT=str(gateway_port),
-               NEXUS_DAILY_REQUESTS="40", NEXUS_ENABLE_CLI="0", AE_COMPANY_WORKERS="2",
+               NEXUS_DAILY_REQUESTS="60", NEXUS_ENABLE_CLI="0", AE_COMPANY_WORKERS="2",
                ROBLOX_API_KEY="test-fixture-no-external-use", AE_ROBLOX_USER_ID="101",
                AE_ROBLOX_UNIVERSE_ID="202")
     for name in ("GROQ_API_KEY", "FREELLMAPI_API_KEY", "GEMINI_API_KEY"):
@@ -432,20 +434,30 @@ def check_company_chat(req, folder, calls):
         ready = wait_until(req,check_path,lambda state:state["plan_ready"])
         req(decision,{"phase":"plan","decision":"approve","snapshot_hash":ready["plan_hash"]})
         ready = wait_until(req,check_path,lambda state:state["delivery_ready"])
-        req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":ready["delivery_hash"]})
         owner = next(task["id"] for task in ready["tasks"] if task["phase"]=="delivery")
+        stage = f"/v1/company/deliveries/{owner}/stage"
+        req(stage, {}, status=400)
+        accepted = req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":ready["delivery_hash"]})
+        assert isinstance(accepted["proposal"], int) and accepted["changes_applied"] is False, accepted
+        assert target.read_text() == "return 11"
+        changes = req(check_path)["project_changes"]
+        assert changes == [{"id":accepted["proposal"],"task":owner,"path":"Scoped.luau",
+                            "state":"pending","recorded_write_hash":None}], changes
         verify=ready["trace"]
         assert [json.loads(e["detail"])["status"] for e in verify if e["kind"]=="delivery_syntax"]==["passed","failed"]
         assert sum(e["kind"]=="compiler_revision" for e in verify)==1
-        stage=f"/v1/company/deliveries/{owner}/stage"
         target.write_text("return 12",encoding="utf-8")
         req(stage,{},status=409)
+        scoped=f"/v1/proposals/{accepted['proposal']}"
+        req(scoped+"/apply",{},status=409)
         target.write_text("return 11",encoding="utf-8")
         staged=req(stage,{})
-        assert req(stage,{})["id"]==staged["id"] and target.read_text()=="return 11"
-        scoped=f"/v1/proposals/{staged['id']}"
-        assert req(scoped+"/apply",{})["state"]=="applied" and target.read_text()=="return 23"
+        assert staged["id"]==accepted["proposal"] and target.read_text()=="return 11"
+        receipt = req(scoped+"/apply",{})
+        assert receipt["state"]=="applied" and target.read_text()=="return 23"
+        assert req(check_path)["project_changes"][0]["recorded_write_hash"] == receipt["hash"]
         assert req(scoped+"/rollback",{})["state"]=="rolled_back" and target.read_text()=="return 11"
+        assert req(check_path)["project_changes"][0]["state"] == "rolled_back"
         args = {"task_id":owner,"path":"MissionCheck.LUAU","base_hash":"missing"}
         failed = req("/v1/proposals",dict(args,content="local = broken"))
         req(f"/v1/proposals/{failed['id']}/apply",{},status=400)
@@ -466,7 +478,7 @@ def check_company_chat(req, folder, calls):
 
 def check_project_director(req):
     policy = req("/v1/settings/ai")["policy"]
-    policy["caps"]["freellmapi"]["daily"] = 40
+    policy["caps"]["freellmapi"]["daily"] = 60
     req("/v1/settings/ai",policy)
     req("/v1/queue/pause",{"paused":False})
     sent = req("/v1/company/chat",{"instruction":"DirectorParallelFixture improve visuals"},status=202)
@@ -487,6 +499,51 @@ def check_project_director(req):
     req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":ready["delivery_hash"]})
     assert req(path)["stage"] == "accepted_advisory"
     print("Project Director produced an actual fixture DAG, parallel specialists overlapped, and QA queued one correction and recheck")
+
+def check_fire_sword_plan(req):
+    req("/v1/queue/pause", {"paused": True})
+    sent = req("/v1/company/chat", {
+        "instruction": "Create a high-quality stylized fire sword for an R6 Roblox character with five abilities, "
+                       "professional animations, layered flame VFX, synchronized sound effects and optimized combat scripts."
+    }, status=202)
+    path = f"/v1/company/chat/{sent['thread']}"
+    detail = req(path)
+    plan = detail["tasks"]
+    assert len(plan) <= detail["task_limit"]
+    planning = {}
+    delivery = {}
+    for task in plan:
+        (planning if task["phase"] == "planning" else delivery).setdefault(task["agent"], task)
+    assert {"claude", "codex", "game-designer", "technical-artist", "vfx-designer",
+            "sfx-designer", "performance-engineer", "security-engineer", "qa-engineer"} <= planning.keys(), plan
+    assert planning["claude"]["depends_on"] == planning["vfx-designer"]["depends_on"] == [planning["game-designer"]["id"]]
+    assert planning["vfx-designer"]["id"] in planning["sfx-designer"]["depends_on"]
+    assert delivery["claude"]["id"] in delivery["codex"]["depends_on"]
+    assert delivery["codex"]["id"] in delivery["qa-engineer"]["depends_on"]
+    assert detail["actual_game_changes_verified"] is False
+    req(path + "/control", {"expected_revision": 1, "command": "stop"})
+    print("Fire-sword prompt produced a bounded multi-department plan with explicit dependencies")
+
+def check_local_qa_correction(req, calls):
+    sent = req("/v1/company/chat", {
+        "instruction": "LocalQaFixture create a gamepass icon",
+        "mode": "quality",
+    }, status=202)
+    path = f"/v1/company/chat/{sent['thread']}"
+    decision = f"/v1/studio/missions/{sent['workflow']}/decision"
+    planned = wait_until(req, path, lambda state: state["plan_ready"])
+    assert planned["context"]["director"]["status"] == "local_routing"
+    req(decision, {"phase": "plan", "decision": "approve", "snapshot_hash": planned["plan_hash"]})
+    final = wait_until(req, path, lambda state: state["delivery_ready"])
+    assert len(final["tasks"]) == len(planned["tasks"]) + 2
+    correction, recheck = final["tasks"][-2:]
+    assert correction["agent"] == "artist" and recheck["agent"] == "qa-engineer"
+    assert correction["id"] in recheck["depends_on"]
+    release = next(task for task in final["tasks"] if task["phase"] == "delivery" and task["agent"] == "release-manager")
+    assert recheck["id"] in release["depends_on"]
+    assert f"qa-engineer task {recheck['id']}:" in calls[-1]["messages"][-1]["content"]
+    assert not final["actual_game_changes_verified"]
+    print("Locally routed missions schedule a bounded correction and recheck before release review")
 
 def check_checkpoints(req, folder):
     project = folder / "project"
@@ -692,9 +749,17 @@ def main():
                 req(route,{"revision":"stale"},status=409)
                 model=req(route,{"revision":recipe["revision"]})
                 asset=next(a for a in req("/v1/library/generated") if a["source"]==model["source"])
-                assert Path(asset["path"]).read_bytes()[:4]==b"glTF" and not model["runtime_verified"]
-                print("Accepted Claude recipe produced a real, mission-linked Blender GLB")
+                path = Path(asset["path"])
+                original = path.read_bytes()
+                assert original[:4] == b"glTF" and not model["runtime_verified"] and not model["reused"]
+                reused = req(route, {"revision":recipe["revision"]})
+                assert reused["reused"] and reused["source"] == model["source"], reused
+                path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                replaced = req(route, {"revision":recipe["revision"]})
+                assert not replaced["reused"] and replaced["source"] != model["source"], replaced
+                print("Actual Blender GLB was reused only while its bytes matched the mission receipt")
 
+            check_local_qa_correction(req, sent)
             if os.name != "nt":
                 policy=req("/v1/settings/ai")["policy"]
                 policy["specialist_cli"]="codex"
@@ -703,6 +768,7 @@ def main():
                 reviewed=wait_until(req,f"/v1/company/chat/{routed['thread']}",lambda state:state["plan_ready"])
                 assert reviewed["tasks"][0]["agent"]=="qa-engineer" and "CLI fixture received" in reviewed["tasks"][0]["result"]
                 print("QA used the selected shared CLI with its own Academy handbook")
+            check_fire_sword_plan(req)
     print("Live local workflow, vault, profiles, external tool exclusion and vision fixture passed")
 
 

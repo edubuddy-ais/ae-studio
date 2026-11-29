@@ -93,14 +93,19 @@ pub async fn propose(
     Json(p): Json<Proposal>,
 ) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
+    let db = a.db.lock().map_err(internal)?;
+    let id = store_proposal(&a, &db, &p)?;
+    Ok(Json(json!({"id":id,"state":"pending","changes_applied":false})))
+}
+
+fn store_proposal(a: &App, db: &Connection, p: &Proposal) -> ResultApi<i64> {
     if p.content.len() > 48000 {
         return Err(bad("Content too large"));
     }
-    let dest = target(&a, &p.path)?;
+    let dest = target(a, &p.path)?;
     if digest(&current(&dest)?) != p.base_hash {
         return Err(ApiError(StatusCode::CONFLICT, "Base file changed".into()));
     }
-    let db = a.db.lock().map_err(internal)?;
     let agent: String = db
         .query_row(
             "SELECT agent FROM tasks WHERE id=?1 AND status='completed'",
@@ -116,22 +121,18 @@ pub async fn propose(
     {
         return Err(bad("Testers cannot propose file writes"));
     }
-    studio_company::allow_proposal(&db, p.task_id)?;
+    studio_company::allow_proposal(db, p.task_id)?;
     let pending:Option<i64>=db.query_row("SELECT id FROM proposals WHERE task_id=?1 AND path=?2 AND base_hash=?3 AND content=?4 AND state='pending' LIMIT 1",
         params![p.task_id,p.path,p.base_hash,p.content],|r|r.get(0)).optional().map_err(internal)?;
     if let Some(id) = pending {
-        return Ok(Json(
-            json!({"id":id,"state":"pending","changes_applied":false}),
-        ));
+        return Ok(id);
     }
     db.execute(
         "INSERT INTO proposals(task_id,path,base_hash,content) VALUES(?1,?2,?3,?4)",
         params![p.task_id, p.path, p.base_hash, p.content],
     )
     .map_err(internal)?;
-    Ok(Json(
-        json!({"id":db.last_insert_rowid(),"state":"pending","changes_applied":false}),
-    ))
+    Ok(db.last_insert_rowid())
 }
 pub async fn list(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
@@ -410,20 +411,24 @@ pub async fn stage_delivery(
     if a.mock {
         return Err(bad("A live company delivery is required"));
     }
-    let (result, context): (String, String) = {
-        let db = a.db.lock().map_err(internal)?;
-        db.query_row(
-            "SELECT t.result,r.context FROM tasks t JOIN studio_mission_tasks mt ON mt.task_id=t.id
-            JOIN company_revisions r USING(workflow_id) JOIN company_threads c ON c.id=r.thread_id
-            WHERE t.id=?1 AND t.agent='codex' AND mt.phase='delivery' AND t.status='completed'
-            AND c.active_revision=r.revision",
-            [task],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(internal)?
-        .ok_or_else(|| bad("Current Codex delivery required"))?
-    };
+    let db = a.db.lock().map_err(internal)?;
+    let proposal = delivery_proposal(&db, task)?;
+    let id = store_proposal(&a, &db, &proposal)?;
+    Ok(Json(json!({"id":id,"state":"pending","changes_applied":false})))
+}
+
+fn delivery_proposal(db: &Connection, task: i64) -> ResultApi<Proposal> {
+    let (result, context): (String, String) = db.query_row(
+        "SELECT t.result,r.context FROM tasks t JOIN studio_mission_tasks mt ON mt.task_id=t.id
+        JOIN company_revisions r USING(workflow_id) JOIN company_threads c ON c.id=r.thread_id
+        WHERE t.id=?1 AND t.agent='codex' AND mt.phase='delivery' AND t.status='completed'
+        AND c.active_revision=r.revision",
+        [task],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(internal)?
+    .ok_or_else(|| bad("Current Codex delivery required"))?;
     let evidence: Value = serde_json::from_str(&context).map_err(internal)?;
     let script = &evidence["edit_reference"];
     let path = script["path"]
@@ -432,22 +437,58 @@ pub async fn stage_delivery(
     let replaced = result
         .lines()
         .rev()
-        .find_map(|l| l.strip_prefix("AE_LUAU_REPLACEMENT "))
+        .find_map(|line| line.strip_prefix("AE_LUAU_REPLACEMENT "))
         .ok_or_else(|| bad("Delivery contains no script replacement"))?;
     let content: String =
         serde_json::from_str(replaced).map_err(|_| bad("Invalid replacement text"))?;
     if content.trim().is_empty() {
         return Err(bad("Empty replacement"));
     }
-    propose(
-        State(a),
-        headers,
-        Json(Proposal {
-            task_id: task,
-            path: path.into(),
-            base_hash: script["digest"].as_str().unwrap_or("").into(),
-            content,
-        }),
-    )
-    .await
+    Ok(Proposal {
+        task_id: task,
+        path: path.into(),
+        base_hash: script["digest"].as_str().unwrap_or("").into(),
+        content,
+    })
+}
+
+/// Queue the newest scoped delivery for file review if its exact source
+/// passed the local compiler. CEO acceptance alone never writes a file.
+pub(crate) fn stage_checked_delivery(a: &App, db: &Connection, workflow: i64) -> ResultApi<Option<i64>> {
+    if a.mock {
+        return Ok(None);
+    }
+    let task: Option<i64> = db.query_row(
+        "SELECT t.id FROM tasks t JOIN studio_mission_tasks mt ON mt.task_id=t.id
+         JOIN company_revisions r USING(workflow_id) JOIN company_threads c ON c.id=r.thread_id
+         WHERE mt.workflow_id=?1 AND mt.phase='delivery' AND t.agent='codex' AND t.status='completed'
+           AND c.active_revision=r.revision AND json_type(r.context,'$.edit_reference')='object'
+         ORDER BY t.id DESC LIMIT 1",
+        [workflow], |row| row.get(0),
+    ).optional().map_err(internal)?;
+    let Some(task) = task else { return Ok(None) };
+    let proposal = match delivery_proposal(db, task) {
+        Ok(proposal) => proposal,
+        Err(ApiError(StatusCode::BAD_REQUEST, _)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let checked: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memory_events WHERE task_id=?1 AND kind='delivery_syntax'
+         AND json_extract(detail,'$.content_hash')=?2 AND json_extract(detail,'$.status')='passed')",
+        params![task, hash(&proposal.content)], |row| row.get(0),
+    ).map_err(internal)?;
+    if !checked {
+        return Ok(None);
+    }
+    match store_proposal(a, db, &proposal) {
+        Ok(id) => Ok(Some(id)),
+        Err(ApiError(StatusCode::BAD_REQUEST | StatusCode::CONFLICT, reason)) => {
+            db.execute(
+                "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'delivery_stage_blocked',?2)",
+                params![task, reason],
+            ).map_err(internal)?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }

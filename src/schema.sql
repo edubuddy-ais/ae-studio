@@ -46,6 +46,16 @@ CREATE TABLE IF NOT EXISTS company_quality_revision (
     recheck INTEGER NOT NULL REFERENCES tasks(id)
 );
 
+-- Late QA rechecks gate release reviews without rewriting the original plan.
+CREATE VIEW IF NOT EXISTS effective_dependencies AS
+SELECT task_id, requires_id FROM dependencies
+UNION ALL
+SELECT mt.task_id, qr.recheck
+FROM company_quality_revision qr
+JOIN studio_mission_tasks mt USING(workflow_id)
+JOIN tasks t ON t.id=mt.task_id
+WHERE mt.phase='delivery' AND t.agent='release-manager';
+
 CREATE TABLE IF NOT EXISTS generated_assets(
     id INTEGER PRIMARY KEY, project TEXT NOT NULL, source TEXT NOT NULL UNIQUE, owner TEXT NOT NULL,
     origin INTEGER NOT NULL, digest TEXT NOT NULL, bytes INTEGER NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP

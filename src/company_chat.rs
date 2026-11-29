@@ -78,7 +78,7 @@ fn route(
     let visual = ["visual", "lighting", "look of"]
         .iter()
         .any(|p| text.contains(p));
-    let combat = ["combat", "attack", "ability"]
+    let combat = ["combat", "attack", "ability", "abilities"]
         .iter()
         .any(|p| text.contains(p));
     let map = ["redesign", "terrain", "map layout"]
@@ -88,10 +88,14 @@ fn route(
     let icon = ["gamepass icon", "game pass icon"]
         .iter()
         .any(|p| text.contains(p));
-    let fix = ["fix", "broken", "debug", "regression"]
-        .iter()
-        .any(|p| text.contains(p));
-    let difficulty = if visual && combat || map {
+    let fix = text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
+        matches!(word, "fix" | "fixes" | "fixing" | "broken" | "debug" | "debugging" | "regression" | "regressions")
+    });
+    let coordinated_combat = combat && !fix
+        && ["animation", "rig", "model"].iter().any(|term| text.contains(term))
+        && ["vfx", "effects"].iter().any(|term| text.contains(term))
+        && ["sfx", "sound", "audio"].iter().any(|term| text.contains(term));
+    let difficulty = if visual && combat || map || coordinated_combat {
         "complex"
     } else if icon {
         "routine"
@@ -105,6 +109,7 @@ fn route(
         qa: "none".into(),
         difficulty: difficulty.into(),
         max_tasks: Some(24),
+        coordinated_combat,
         ..Default::default()
     };
     let mut owners = missions::departments(&mission).map_err(bad)?;
@@ -139,6 +144,9 @@ fn route(
             "claude",
             "codex",
         ]);
+    }
+    if coordinated_combat {
+        owners.extend(["technical-artist", "security-engineer", "performance-engineer", "qa-engineer"]);
     }
     if map {
         owners.extend([
@@ -207,6 +215,7 @@ fn route(
         owners.retain(|id| *id == primary || *id == "researcher" || (fix && *id == "qa-engineer"));
         mission.max_tasks = Some(8);
     }
+    mission.coordinated_combat &= matches!(mode, Mode::Auto | Mode::Team | Mode::Quality);
     let mut seen = std::collections::HashSet::new();
     mission.departments = owners
         .into_iter()
@@ -531,6 +540,15 @@ pub async fn status(
         "instruction":r.get::<_,String>(2)?,"created":r.get::<_,String>(3)?,"state":r.get::<_,String>(4)?})))
         .map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
     let rows = missions::rows(&db, workflow)?;
+    let mut changes = db.prepare(
+        "SELECT p.id,p.task_id,p.path,p.state,p.applied_hash FROM proposals p
+         JOIN studio_mission_tasks t ON t.task_id=p.task_id WHERE t.workflow_id=?1
+         ORDER BY p.id DESC LIMIT 24",
+    ).map_err(internal)?;
+    let changes = changes.query_map([workflow], |r| Ok(json!({
+        "id":r.get::<_,i64>(0)?,"task":r.get::<_,i64>(1)?,"path":r.get::<_,String>(2)?,
+        "state":r.get::<_,String>(3)?,"recorded_write_hash":r.get::<_,Option<String>>(4)?
+    }))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
     let mut audit = db.prepare("SELECT e.task_id,e.kind,e.detail,e.created FROM memory_events e
         JOIN studio_mission_tasks t ON t.task_id=e.task_id WHERE t.workflow_id=?1 ORDER BY e.id DESC LIMIT 36")
         .map_err(internal)?;
@@ -595,7 +613,7 @@ pub async fn status(
         "thread":id,"revision":revision,"workflow":workflow,"state":state,"stage":stage,"owner":"CEO",
         "mode":mode,"task_limit":limit,"paused":paused,"global_paused":global_paused,"mock":a.mock,
         "context":serde_json::from_str::<Value>(&context).map_err(internal)?,"messages":messages,
-        "trace":trace,"assistance":assistance,"reviews":reviews,
+        "trace":trace,"assistance":assistance,"reviews":reviews,"project_changes":changes,
         "tasks":rows,"plan_ready":plan_ready,"delivery_ready":delivery_ready,"plan_hash":missions::snapshot(&planning),
         "delivery_hash":missions::snapshot(&rows),"actual_game_changes_verified":false
     })))
@@ -1165,6 +1183,11 @@ async fn run_director(
                     evidence["edit_reference"].is_null()
                         || orders.iter().any(|o| o.agent == "codex")
                 })
+                .filter(|orders| {
+                    !mission.coordinated_combat || [
+                        "game-designer", "claude", "vfx-designer", "sfx-designer", "codex", "qa-engineer"
+                    ].iter().all(|role| orders.iter().any(|order| order.agent == *role))
+                })
             {
                 mission.departments = orders.iter().map(|order| order.agent.clone()).collect();
                 mission.director = orders;
@@ -1211,7 +1234,7 @@ pub(crate) fn queue_quality_revision(db: &Connection, review: i64, result: &str)
          WHERE qa.id=?1 AND qa.agent='qa-engineer' AND mt.phase='delivery' AND m.state='approved'
          AND original.workflow_id=m.workflow_id AND original.phase='delivery' AND owner.status='completed'
          AND owner.agent IN ('codex','claude','gemini','artist')
-         AND json_extract(r.context,'$.director.status')='model_plan'
+         AND json_extract(r.context,'$.director.status') IN ('model_plan','local_routing')
          AND NOT EXISTS(SELECT 1 FROM company_quality_revision qr WHERE qr.workflow_id=m.workflow_id)
          AND (SELECT COUNT(*) FROM studio_mission_tasks s WHERE s.workflow_id=m.workflow_id)+2 <= m.task_limit
          AND (SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running','cancelling')) <= 38",
