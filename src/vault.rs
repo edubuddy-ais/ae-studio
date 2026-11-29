@@ -35,7 +35,7 @@ fn signature(text: &str) -> [u64; 8] {
 impl VaultIndex {
     fn search(&mut self, base: &FsPath, roots: &[(PathBuf, bool)], query: &str) -> Vec<Value> {
         let mut seen = HashSet::new();
-        let words: Vec<_> = query
+        let mut words: Vec<_> = query
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.len() > 2)
             .map(str::to_lowercase)
@@ -45,6 +45,27 @@ impl VaultIndex {
         if words.is_empty() {
             return vec![];
         }
+        let exact = words.len();
+        for group in [
+            &["cooldown", "debounce"][..],
+            &["rig", "rigging", "armature", "skeleton"],
+            &["hud", "interface"],
+            &["vfx", "particles", "emitters"],
+            &["sfx", "audio", "sounds"],
+            &["replication", "networking", "remoteevent"],
+            &["datastore", "persistence"],
+        ] {
+            if group.iter().any(|term| words[..exact].iter().any(|word| word == term)) {
+                for term in group {
+                    if words.len() >= exact + 12 { break; }
+                    if seen.insert((*term).to_owned()) { words.push((*term).to_owned()); }
+                }
+            }
+        }
+        let rank = |text: &str| words.iter().enumerate()
+            .filter(|(_, word)| text.contains(word.as_str()))
+            .map(|(index, _)| if index < exact { 3 } else { 1 })
+            .sum::<usize>();
         let signatures: Vec<_> = words.iter().map(|w| signature(w)).collect();
         let mut retained = HashSet::new();
         let mut bytes = 0;
@@ -142,10 +163,7 @@ impl VaultIndex {
                     bytes += metadata.len() as usize;
                     &self.notes[path]
                 };
-                let score = words
-                    .iter()
-                    .filter(|word| note.lowercase.contains(word.as_str()))
-                    .count();
+                let score = rank(&note.lowercase);
                 if score == 0 {
                     continue;
                 }
@@ -160,7 +178,7 @@ impl VaultIndex {
                     }
                     let passage = &note.text[start..end];
                     let lower = passage.to_lowercase();
-                    let relevance = words.iter().filter(|w| lower.contains(w.as_str())).count();
+                    let relevance = rank(&lower);
                     if relevance > best {
                         excerpt = passage;
                         best = relevance;
@@ -368,6 +386,19 @@ pub async fn archive_note(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retrieval_expands_domain_concepts_but_prefers_literal_matches() {
+        let dir = env::temp_dir().join(format!("drz-concepts-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("armature.md"), "Bind meshes to the armature").unwrap();
+        let roots = [(dir.clone(), false)];
+        let mut index = VaultIndex::default();
+        assert_eq!(index.search(&dir, &roots, "rigging")[0]["path"], "armature.md");
+        fs::write(dir.join("rigging.md"), "Rigging reference").unwrap();
+        assert_eq!(index.search(&dir, &roots, "rigging")[0]["path"], "rigging.md");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn note_after_text_cache_limit_remains_searchable_and_editable() {
