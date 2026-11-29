@@ -562,6 +562,9 @@ pub async fn send(
         evidence["studio_inspection"] = json!(state);
         evidence["studio_status"] = report;
     }
+    evidence["qa_retry_budget"] = json!(env::var("AE_COMPANY_QA_RETRIES")
+        .ok().and_then(|value| value.parse::<u8>().ok())
+        .filter(|value| *value <= 3).unwrap_or(1));
     let mut mission = route(
         brief.clone(),
         title.clone(),
@@ -627,6 +630,14 @@ pub async fn send(
     let imported_visual = approved.iter().any(|item| item["image"] == true);
     evidence["local_imports"] = json!(imports);
     evidence["approved_imports"] = json!(approved);
+    if request.inspect_studio && !a.mock && !mission.solo {
+        let profiles = crate::studio_regression::configured_profiles()?;
+        mission.studio_regressions = profiles.keys().cloned().collect();
+        if !profiles.is_empty() {
+            mission.max_tasks = Some((missions::task_limit(&mission) + profiles.len()).min(36));
+            evidence["studio_regressions"] = json!(profiles);
+        }
+    }
     let (work, fingerprint) = missions::prepare(&a, &mut mission)?;
     evidence["analyze_images"] = json!(request.analyze_images);
     if request.analyze_images
@@ -869,6 +880,7 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
     let mut context: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     if let Some(context) = context.as_object_mut() {
         context.remove("local_imports");
+        context.remove("studio_regressions");
     }
     let approved = context
         .as_object_mut()
@@ -944,7 +956,8 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
            JOIN tasks owner ON owner.id=mt.task_id
            WHERE d.task_id=t.id AND mt.workflow_id=r.workflow_id AND mt.phase='delivery'
              AND owner.agent IN ('codex','claude','gemini','artist') AND owner.status='completed')
-         AND NOT EXISTS(SELECT 1 FROM company_quality_revision q WHERE q.workflow_id=?2))",
+         AND (SELECT COUNT(*) FROM company_quality_revision q WHERE q.workflow_id=?2)
+             < COALESCE(json_extract(r.context,'$.qa_retry_budget'),1))",
                 params![task, workflow],
                 |r| r.get::<_, bool>(0),
             )
@@ -1148,7 +1161,7 @@ async fn inspect_studio(a: &App, server: &str) -> (&'static str, Value) {
             .collect();
         (!report.is_empty()).then(|| ("observed", json!(report)))
     };
-    match tokio::time::timeout(Duration::from_secs(10), operation).await {
+    match tokio::time::timeout(Duration::from_secs(40), operation).await {
         Ok(Some(result)) => result,
         Ok(None) => (
             "blocked",
@@ -1711,7 +1724,9 @@ pub(crate) fn queue_quality_revision(db: &Connection, review: i64, result: &str)
          AND original.workflow_id=m.workflow_id AND original.phase='delivery' AND owner.status='completed'
          AND owner.agent IN ('codex','claude','gemini','artist')
          AND json_extract(r.context,'$.director.status') IN ('model_plan','local_routing')
-         AND NOT EXISTS(SELECT 1 FROM company_quality_revision qr WHERE qr.workflow_id=m.workflow_id)
+         AND NOT EXISTS(SELECT 1 FROM company_quality_revision qr WHERE qr.workflow_id=m.workflow_id AND qr.review=?1)
+         AND (SELECT COUNT(*) FROM company_quality_revision qr WHERE qr.workflow_id=m.workflow_id)
+            < COALESCE(json_extract(r.context,'$.qa_retry_budget'),1)
          AND (SELECT COUNT(*) FROM studio_mission_tasks s WHERE s.workflow_id=m.workflow_id)+2 <= m.task_limit
          AND (SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running','cancelling')) <= 38",
         params![review,directive.task],|r|Ok((r.get(0)?,r.get(1)?)),
@@ -1749,7 +1764,7 @@ pub(crate) fn queue_quality_revision(db: &Connection, review: i64, result: &str)
         params![correction, directive.task],
     )
     .map_err(internal)?;
-    let recheck = add("qa-engineer","Recheck the corrected proposal against your earlier finding. Report unresolved issues and which tests were actually run. This is the final advisory review; no further automatic correction.".into(),correction)?;
+    let recheck = add("qa-engineer","Recheck the corrected proposal against your earlier finding. Report unresolved issues and which tests were actually run. Report any remaining blocking proposal defect; further advisory corrections are limited by the mission budget.".into(),correction)?;
     db.execute(
         "INSERT INTO dependencies(task_id,requires_id) VALUES(?1,?2)",
         params![recheck, review],

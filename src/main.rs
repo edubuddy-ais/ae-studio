@@ -10,6 +10,7 @@ mod ai_gateway;
 mod assets;
 mod audiovisual;
 mod studio_company;
+mod studio_regression;
 mod research;
 mod artist;
 mod roblox_upload;

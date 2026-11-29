@@ -2,6 +2,7 @@ import base64, hashlib, json, os, pathlib, sys, tempfile, unittest, struct
 from unittest.mock import patch
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'tools'))
 import agent_playtest as a
+from mcp_bridge import validate_call_arguments
 from vfx_texture import generate
 from roblox_upload import prepare
 
@@ -82,11 +83,11 @@ class Tests(unittest.TestCase):
     self.assertTrue((pathlib.Path(td)/'playtests/19/01.json').is_file())
  def test_studio_profile_revalidates_discovered_schema(self):
   with self.assertRaisesRegex(ValueError,'required'):
-   a.validate_call_arguments({'type':'object','required':['studio_id']},{},'set_active_studio')
+   validate_call_arguments({'type':'object','required':['studio_id']},{},'set_active_studio')
   schema={'type':'object','properties':{'mode':{'type':'string','enum':['start','stop']}}}
-  a.validate_call_arguments(schema,{'mode':'start'},'start_stop_play')
+  validate_call_arguments(schema,{'mode':'start'},'start_stop_play')
   with self.assertRaisesRegex(ValueError,'supported values'):
-   a.validate_call_arguments(schema,{'mode':'reset'},'start_stop_play')
+   validate_call_arguments(schema,{'mode':'reset'},'start_stop_play')
  def test_upload_preflight(self):
   with tempfile.TemporaryDirectory() as td:
    p=pathlib.Path(td)/'file.fbx';p.write_bytes(b'fixture');s={'file':str(p),'type':'Model','creator_type':'userId','creator_id':'1','name':'Fixture','sha256':hashlib.sha256(b'fixture').hexdigest(),'confirm_permanent_upload':True,'confirm_rights_and_permissions':True}

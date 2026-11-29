@@ -25,6 +25,7 @@ jobs:
       - run: python tests/test_mcp.py
       - run: python tests/workflow_sql.py
       - run: python tests/test_extensions.py
+      - run: python tests/test_studio_session.py
       - run: cargo test --locked --features desktop
       - run: cargo build --locked --release --features desktop --bins
       - if: runner.os == 'Windows'

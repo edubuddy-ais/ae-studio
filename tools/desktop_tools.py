@@ -1,7 +1,7 @@
 """Explicit owner-run native desktop tool dispatch; no shell or model-chosen paths."""
 import json, os, pathlib, subprocess, sys, tempfile
-from mcp_bridge import Client, SECRET_NAMES, validate_approved_call
-from agent_playtest import run as playtest
+from mcp_bridge import Client, SECRET_NAMES, TRANSPORT_ERRORS, studio_scope, targeted_call, validate_approved_call
+from agent_playtest import company_regression, run as playtest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 CONFIG=pathlib.Path(os.environ.get('AE_MCP_CONFIG',ROOT/'config'/'mcp.json'))
 DATA=pathlib.Path(os.environ.get('NEXUS_DATA','data')).resolve()
@@ -89,67 +89,85 @@ def company_reads(spec, discovered, allowed):
         return []
     if pathlib.Path(project).resolve() != pathlib.Path(scope).resolve():
         return []
+    target = studio_scope(approved) if 'studio_id' in approved else None
+    if target and approved.get('select'):
+        raise ValueError('Use a Studio ID without a legacy selection call')
     reads = []
-    types = {'string': str, 'boolean': bool, 'integer': int, 'number': (int, float)}
+    read_tools = {'inspect_instance', 'search_game_tree', 'script_read', 'get_console_output'}
     for call in approved.get('reads', [])[:3]:
-        name = call.get('tool')
-        args = call.get('arguments', {})
-        if name not in {'inspect_instance', 'search_game_tree', 'script_read', 'get_console_output'} or name not in allowed:
+        if target:
+            name, args = targeted_call(call, target, allowed & read_tools, discovered)
+            if len(json.dumps(args)) > 1500:
+                raise ValueError('Studio inspection arguments exceed their size limit')
+            reads.append((name, args))
             continue
-        schema = discovered.get(name, {})
-        if schema.get('type') != 'object' or not isinstance(args, dict):
+        try:
+            name, args = validate_approved_call(call, allowed & read_tools, discovered)
+        except ValueError:
             continue
-        props = schema.get('properties', {})
-        if not set(schema.get('required', [])).issubset(args) or not set(args).issubset(props):
-            continue
-        if len(json.dumps(args)) > 1500 or any(
-            props[k].get('type') not in types or not isinstance(v, types[props[k]['type']])
-            or isinstance(v, bool) and props[k]['type'] != 'boolean'
-            or 'enum' in props[k] and v not in props[k]['enum'] for k, v in args.items()
-        ):
-            continue
-        reads.append((name, args))
+        if len(json.dumps(args)) <= 1500:
+            reads.append((name, args))
     return reads
 
-def mcp(mode,server,filename=None):
-    spec=json.loads(CONFIG.read_text(encoding='utf-8-sig'))['mcpServers'][server]
-    # No agent chooses these arguments. The owner supplies and approves the entire call file.
-    with Client(spec, initialize_timeout=1.25 if mode=='mcp-status' else 90) as c:
-        if mode=='mcp-list':return c.tools()
-        if mode=='mcp-status':
-            observed=[]
-            found=c.request('tools/list',{},timeout=1.25).get('tools',[])
-            discovered={tool['name']:tool.get('inputSchema',{}) for tool in found}
-            allowed=set(spec.get('allowedTools',[]))
-            calls=[]
-            for name in ('list_roblox_studios','get_studio_state'):
-                schema=discovered.get(name)
-                if name not in allowed or not isinstance(schema,dict) or schema.get('type')!='object' or schema.get('required'):
-                    continue
-                calls.append((name,{}))
-            reads = company_reads(spec, discovered, allowed)
-            selector = spec.get('companyInspection', {}).get('select')
-            if reads and selector is not None:
-                name, args = validate_approved_call(selector, allowed & {'set_active_studio'}, discovered)
-                if not args:
-                    raise ValueError('Select an explicit Studio instance for project inspection')
-                c.request('tools/call', {'name': name, 'arguments': args}, timeout=1.25)
-            calls.extend(reads)
-            for name,args in calls:
-                result=c.request('tools/call',{'name':name,'arguments':args},timeout=1.25)
-                if result.get('isError'):
-                    continue
-                text=[item['text'] for item in result.get('content',[]) if isinstance(item,dict) and item.get('type')=='text' and isinstance(item.get('text'),str)]
-                if isinstance(result.get('structuredContent'),dict):
-                    text.append(json.dumps(result['structuredContent'],ensure_ascii=False))
-                if text:
-                    observed.append({'tool':name,'text':'\n'.join(text)[:1100]})
-            if not observed:
-                raise ValueError('No allowlisted Roblox Studio status tool with a compatible schema returned textual evidence')
-            return {'studio_status':observed}
+def inspect_connection(client, spec):
+    discovered = {tool['name']:tool.get('inputSchema',{}) for tool in client.tools(timeout=2.5)}
+    allowed = set(spec.get('allowedTools', []))
+    config = spec.get('companyInspection', {})
+    target = studio_scope(config) if 'studio_id' in config else None
+    calls = []
+    for name in ('list_roblox_studios', 'get_studio_state'):
+        if name not in allowed or name not in discovered:
+            continue
+        if name == 'get_studio_state' and target is None and 'studio_id' in discovered[name].get('properties', {}):
+            continue
+        try:
+            calls.append(targeted_call({'tool':name}, target, allowed, discovered))
+        except ValueError:
+            if target:
+                raise
+    reads = company_reads(spec, discovered, allowed)
+    selector = config.get('select')
+    if reads and selector is not None:
+        name, args = validate_approved_call(selector, allowed & {'set_active_studio'}, discovered)
+        if not args:
+            raise ValueError('Select an explicit Studio instance for project inspection')
+        client.request('tools/call', {'name':name, 'arguments':args}, timeout=2.5)
+    observed = []
+    for name, args in calls + reads:
+        result = client.request('tools/call', {'name':name,'arguments':args}, timeout=2.5)
+        text = [item['text'] for item in result.get('content', []) if isinstance(item, dict)
+                and item.get('type') == 'text' and isinstance(item.get('text'), str)]
+        if isinstance(result.get('structuredContent'), dict):
+            text.append(json.dumps(result['structuredContent'], ensure_ascii=False))
+        evidence = '\n'.join(text).strip()
+        if evidence:
+            observed.append({'tool':name,'text':evidence[:1100]})
+    if not observed:
+        raise ValueError('No allowlisted Roblox Studio status tool with a compatible schema returned textual evidence')
+    return {'studio_status':observed}
+
+def mcp(mode, server, filename=None):
+    spec = json.loads(CONFIG.read_text(encoding='utf-8-sig'))['mcpServers'][server]
+    if mode == 'mcp-status':
+        # Only status/read calls may be replayed after a transport failure.
+        for attempt in range(2):
+            try:
+                with Client(spec, initialize_timeout=2.5) as client:
+                    return inspect_connection(client, spec)
+            except TRANSPORT_ERRORS:
+                if attempt:
+                    raise
+    with Client(spec) as client:
+        if mode == 'mcp-list':
+            return client.tools()
         payload = json.loads(pathlib.Path(filename).read_text(encoding='utf-8-sig'))
-        schemas = {tool['name']: tool.get('inputSchema') for tool in c.tools()}
-        return c.call(*validate_approved_call(payload, set(spec.get('allowedTools', [])), schemas))
+        schemas = {tool['name']:tool.get('inputSchema') for tool in client.tools()}
+        if isinstance(payload, dict) and {'studio_edit', 'studio_rollback'} & payload.keys():
+            from studio_edits import transact
+            return transact(client, spec, schemas, payload, DATA)
+        if spec.get('companyEdits') and isinstance(payload, dict) and payload.get('tool') == 'execute_luau':
+            raise ValueError('This Studio connection requires a scoped edit or rollback receipt')
+        return client.call(*validate_approved_call(payload, set(spec.get('allowedTools', [])), schemas))
 
 def main():
     mode,*args=sys.argv[1:]
@@ -158,6 +176,7 @@ def main():
     elif mode=='mcp-status':result=studio_probe(*args)
     elif mode in ('mcp-list','mcp-call'):result=mcp(mode,*args)
     elif mode=='playtest':result=playtest(CONFIG,*args)
+    elif mode=='company-regression':result=company_regression(CONFIG,*args)
     elif mode=='upload':
         from roblox_upload import upload_spec
         result=upload_spec(*args)

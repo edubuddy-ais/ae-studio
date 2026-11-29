@@ -3,7 +3,27 @@ use std::collections::HashSet;
 use std::io::Write;
 
 pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(include_str!("schema.sql"))
+    let schema = include_str!("schema.sql");
+    db.execute_batch(schema)?;
+    let legacy: bool = db.query_row(
+        "SELECT pk=0 FROM pragma_table_info('company_quality_revision') WHERE name='review'",
+        [],
+        |row| row.get(0),
+    )?;
+    if legacy {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "DROP VIEW effective_dependencies;
+             ALTER TABLE company_quality_revision RENAME TO legacy_company_quality_revision;",
+        )?;
+        tx.execute_batch(schema)?;
+        tx.execute_batch(
+            "INSERT INTO company_quality_revision SELECT * FROM legacy_company_quality_revision;
+             DROP TABLE legacy_company_quality_revision;",
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
 }
 #[derive(Deserialize)]
 pub struct Step {
@@ -352,7 +372,7 @@ pub fn finish(
     external: bool,
 ) -> ResultApi<String> {
     let mut db = a.db.lock().map_err(internal)?;
-    let tx = db.transaction().map_err(internal)?;
+    let mut tx = db.transaction().map_err(internal)?;
     let current: String = tx
         .query_row("SELECT status FROM tasks WHERE id=?1", [id], |r| r.get(0))
         .optional()
@@ -364,7 +384,7 @@ pub fn finish(
         _ => return Err(ApiError(StatusCode::CONFLICT, "Task not active".into())),
     };
     let mut status = if cancelling { "cancelled" } else { status };
-    let mut result = if cancelling {
+    let mut result = if cancelling && !result.starts_with("Studio cleanup unconfirmed") {
         "Cancelled by owner".into()
     } else {
         redact(result)
@@ -378,10 +398,29 @@ pub fn finish(
         params![status, result, id],
     )
     .map_err(internal)?;
-    if status == "completed" && !external && !a.mock {
-        company_chat::queue_assistance(&tx, id, &result)?;
-        if task.agent == "qa-engineer" {
-            company_chat::queue_quality_revision(&tx,id,&result)?;
+    if matches!(status, "completed" | "failed") && !external && !a.mock {
+        let savepoint = tx.savepoint().map_err(internal)?;
+        let queued = if status == "failed" && tester(&task.agent) {
+            studio_regression::queue_triage(&savepoint, id, &result)
+        } else if status == "completed" {
+            company_chat::queue_assistance(&savepoint, id, &result).and_then(|()| {
+                if task.agent == "qa-engineer" {
+                    company_chat::queue_quality_revision(&savepoint, id, &result)?;
+                }
+                Ok(())
+            })
+        } else {
+            Ok(())
+        };
+        match queued {
+            Ok(()) => savepoint.commit().map_err(internal)?,
+            Err(error) => {
+                savepoint.finish().map_err(internal)?;
+                tx.execute(
+                    "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'automation_blocked',?2)",
+                    params![id, providers::redact(a, chars(&error.1, 300))],
+                ).map_err(internal)?;
+            }
         }
     }
     tx.commit().map_err(internal)?;
@@ -650,4 +689,32 @@ pub async fn followup(
     Ok(Json(
         json!({"id":next,"status":"queued","changes_applied":false}),
     ))
+}
+
+#[test]
+fn migrates_existing_company_review_history() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE tasks(id INTEGER PRIMARY KEY, agent TEXT);
+         INSERT INTO tasks VALUES(1,'artist'),(2,'qa-engineer'),(3,'artist'),(4,'qa-engineer');",
+    )
+    .unwrap();
+    let legacy = include_str!("schema.sql")
+        .replace("    PRIMARY KEY(workflow_id, review)\n", "    PRIMARY KEY(workflow_id)\n");
+    db.execute_batch(&legacy).unwrap();
+    db.execute_batch(
+        "INSERT INTO workflows VALUES(1,'Existing mission');
+         INSERT INTO studio_missions(workflow_id,brief,task_limit) VALUES(1,'Visual pass',12);
+         INSERT INTO company_quality_revision VALUES(1,2,3,4);",
+    )
+    .unwrap();
+    // Legacy workflow_id was declared inline as the primary key.
+    migrate(&db).unwrap();
+    db.execute("INSERT INTO company_quality_revision VALUES(1,4,3,2)", [])
+        .unwrap();
+    migrate(&db).unwrap();
+    let count: i64 = db
+        .query_row("SELECT COUNT(*) FROM company_quality_revision", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
 }

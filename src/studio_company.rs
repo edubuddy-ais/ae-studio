@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 const DEPTS: [&str;18] = ["researcher","freellmapi-light","game-designer","economy-designer","narrative-designer","creative-director","level-designer","gemini","artist","technical-artist","vfx-designer","sfx-designer","claude","codex","security-engineer","performance-engineer","qa-engineer","release-manager"];
 const REVIEW: [&str;4]=["security-engineer","performance-engineer","qa-engineer","release-manager"];
-fn task_limit(m:&Mission)->usize{m.max_tasks.unwrap_or(if m.full_team{36}else{12})}
+pub(crate) fn task_limit(m:&Mission)->usize{m.max_tasks.unwrap_or(if m.full_team{36}else{12})}
 const QA: [&str;6] = ["pc-8-10","pc-13-16","pc-18-plus","mobile-8-10","mobile-13-16","mobile-18-plus"];
 #[derive(Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +26,7 @@ pub struct Mission {
     #[serde(skip)] pub(crate) prompt_parts: Vec<(String, String)>,
     #[serde(skip)] pub(crate) coordinated_combat: bool,
     #[serde(skip)] pub(crate) director: Vec<crate::company_chat::Assignment>,
+    #[serde(skip)] pub(crate) studio_regressions: Vec<String>,
 }
 fn default_qa()->String {"pair".into()}
 #[derive(Serialize)]
@@ -90,7 +91,12 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
             .collect::<Result<_,_>>()?;
     }
     if let Some(q)=&m.research_query {research::public_query(q)?;}
-    let qa:Vec<&'static str>=match m.qa.as_str() {"none"=>vec![],"pair"=>vec![QA[2],QA[5]],"all"=>QA.to_vec(),_=>return Err("qa must be none, pair or all".into())};
+    let mut qa:Vec<&'static str>=match m.qa.as_str() {"none"=>vec![],"pair"=>vec![QA[2],QA[5]],"all"=>QA.to_vec(),_=>return Err("qa must be none, pair or all".into())};
+    for (device, agent) in [("pc", QA[2]), ("mobile", QA[5])] {
+        if m.studio_regressions.iter().any(|item| item == device) && !qa.contains(&agent) {
+            qa.push(agent);
+        }
+    }
     let limit=task_limit(m);
     if !(1..=36).contains(&limit){return Err("max_tasks must be 1–36".into());}
     let brief=workflow::redact(&m.brief);
@@ -183,7 +189,11 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
     }
     for a in qa {
         let mut deps=vec![final_plan];deps.extend(outputs.iter().copied());
+        if m.studio_regressions.iter().any(|device| a == format!("{device}-18-plus")) {
+            add(a, "delivery", "Run the approved deterministic Studio profile against the current disposable scene. Report only the observed gameplay evidence.".into(), deps, Some("Studio regression"));
+        } else {
         add(a,"delivery","Review the approved plan and supplied implementation handoffs from your simulated device/age perspective. Report reproducible checks, risks, and what needs actual in-Studio testing. Do not invent gameplay or modify anything.".into(),deps,None);
+        }
     }
     drop(add);
     if w.len()>limit {return Err(format!("Mission needs {} planned tasks; budget is {limit}. Reduce departments/QA or explicitly raise max_tasks.",w.len()));}

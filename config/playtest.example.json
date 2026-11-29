@@ -5,10 +5,35 @@
   "confirmed_send_screenshots": false,
   "scenario": "Try the tutorial and basic controls. Report observable bugs, confusing UI and difficulty.",
   "max_actions": 2,
-  "select": {"tool":"set_active_studio","arguments":{}},
-  "start": {"tool":"start_stop_play","arguments":{}},
-  "stop": {"tool":"start_stop_play","arguments":{}},
-  "capture": {"tool":"screen_capture","arguments":{}},
-  "console": {"tool":"get_console_output","arguments":{}},
-  "actions": {"move_forward":{"tool":"user_keyboard_input","arguments":{}}}
+  "start": {
+    "tool": "start_stop_play",
+    "arguments": {}
+  },
+  "stop": {
+    "tool": "start_stop_play",
+    "arguments": {}
+  },
+  "capture": {
+    "tool": "screen_capture",
+    "arguments": {}
+  },
+  "console": {
+    "tool": "get_console_output",
+    "arguments": {}
+  },
+  "actions": {
+    "move_forward": {
+      "tool": "user_keyboard_input",
+      "arguments": {}
+    }
+  },
+  "project": "C:/path/to/disposable-project",
+  "studio_id": "<id from list_roblox_studios>",
+  "state": {
+    "path": [
+      "<state field from get_studio_state>"
+    ],
+    "edit": "<edit value>",
+    "play": "<play value>"
+  }
 }

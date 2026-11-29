@@ -105,7 +105,7 @@ pub async fn stop(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> 
         json!({"paused":true,"cancelling":n,"external_cancelling":external,"note":"Stops local task future. Remote requests may already have consumed quota; external Studio jobs must be stopped independently."}),
     ))
 }
-fn cancelled(a: &App, id: i64) -> bool {
+pub(crate) fn cancelled(a: &App, id: i64) -> bool {
     a.db.lock()
         .ok()
         .and_then(|db| {
@@ -125,6 +125,9 @@ pub async fn run_interruptible(
 ) -> Result<String, String> {
     if cancelled(a, id) {
         return Err("Cancelled by owner".into());
+    }
+    if let Some(profile) = studio_regression::task_profile(a, id)? {
+        return studio_regression::run(a, id, profile).await;
     }
     let run = async {
         if !a.mock {

@@ -40,10 +40,11 @@ CREATE TABLE IF NOT EXISTS project_checkpoints(id INTEGER PRIMARY KEY, label TEX
 CREATE TABLE IF NOT EXISTS checkpoint_files(checkpoint_id INTEGER NOT NULL REFERENCES project_checkpoints(id), name TEXT NOT NULL, content TEXT NOT NULL, PRIMARY KEY(checkpoint_id,name));
 
 CREATE TABLE IF NOT EXISTS company_quality_revision (
-    workflow_id INTEGER PRIMARY KEY REFERENCES studio_missions(workflow_id),
+    workflow_id INTEGER NOT NULL REFERENCES studio_missions(workflow_id),
     review INTEGER NOT NULL REFERENCES tasks(id),
     correction INTEGER NOT NULL REFERENCES tasks(id),
-    recheck INTEGER NOT NULL REFERENCES tasks(id)
+    recheck INTEGER NOT NULL REFERENCES tasks(id),
+    PRIMARY KEY(workflow_id, review)
 );
 
 -- Late QA rechecks gate release reviews without rewriting the original plan.

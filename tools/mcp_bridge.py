@@ -16,6 +16,51 @@ def expand_path(value, environment):
         return environment.get(name, match[0])
     return ENV_REFERENCE.sub(substitute, value)
 
+TRANSPORT_ERRORS = (TimeoutError, EOFError, BrokenPipeError, ConnectionError)
+
+def studio_scope(config):
+    """Bind modern calls to the owner-selected Studio and the active project."""
+    project = os.environ.get('NEXUS_PROJECT')
+    scope = config.get('project')
+    studio_id = config.get('studio_id')
+    if (not project or not isinstance(scope, str) or not pathlib.Path(scope).is_absolute()
+        or pathlib.Path(scope).resolve(strict=True) != pathlib.Path(project).resolve(strict=True)):
+        raise ValueError('Studio scope does not match the active project')
+    if (not isinstance(studio_id, str) or not 1 <= len(studio_id) <= 160
+        or any(not ch.isprintable() or ch.isspace() for ch in studio_id)):
+        raise ValueError('Set the exact Studio ID reported by list_roblox_studios')
+    return studio_id
+
+def targeted_call(call, studio_id, allowed, schemas):
+    """The owner binding wins. A tool payload cannot switch Studio instances."""
+    if not isinstance(call, dict) or not isinstance(call.get('arguments', {}), dict):
+        raise ValueError('Invalid Studio tool call')
+    name = call.get('tool')
+    args = dict(call.get('arguments', {}))
+    if studio_id is not None and name != 'list_roblox_studios':
+        schema = schemas.get(name, {})
+        if 'studio_id' not in schema.get('properties', {}):
+            raise ValueError(f'{name} cannot target an explicit Studio instance')
+        if args.get('studio_id', studio_id) != studio_id:
+            raise ValueError('Call targets a different Studio instance')
+        args['studio_id'] = studio_id
+    return validate_approved_call(dict(call, arguments=args), allowed, schemas)
+
+def state_data(result):
+    """Accept exactly one JSON state payload, including text-wrapped MCP replies."""
+    if not isinstance(result, dict):
+        raise ValueError('Studio returned no state object')
+    if isinstance(result.get('structuredContent'), dict):
+        return result['structuredContent']
+    content = result.get('content', [])
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
+        text = content[0].get('text')
+        if content[0].get('type') == 'text' and isinstance(text, str):
+            data = json.loads(text)
+            if isinstance(data, dict):
+                return data
+    raise ValueError('Studio returned no structured state evidence')
+
 PLAY_TOOLS = {'list_roblox_studios','get_studio_state','start_stop_play','get_console_output','screen_capture','character_navigation','user_keyboard_input','user_mouse_input','inspect_instance','search_game_tree','script_read'}
 def validate_call_arguments(schema, args, tool):
     """Check required fields, declared argument types and enum values before a call."""
@@ -110,14 +155,14 @@ class Client:
         except subprocess.TimeoutExpired:self.p.kill();self.p.wait()
         self.reader.join(timeout=1)
     def __exit__(self,*exc):self.close()
-    def tools(self):
+    def tools(self, timeout=90):
         out=[];cursor=None
         for _ in range(20):
-            r=self.request('tools/list',{'cursor':cursor} if cursor else {})
+            r=self.request('tools/list',{'cursor':cursor} if cursor else {},timeout=timeout)
             out.extend(r.get('tools',[]));cursor=r.get('nextCursor')
             if not cursor:return out
         raise RuntimeError('Too many tool pages')
-    def call(self,name,args):return self.request('tools/call',{'name':name,'arguments':args})
+    def call(self,name,args,timeout=90):return self.request('tools/call',{'name':name,'arguments':args},timeout=timeout)
 
 def run_scenario(c,steps,allowed):
     if not 1<=len(steps)<=30:raise ValueError('1–30 steps required')

@@ -24,10 +24,10 @@ class Tests(unittest.TestCase):
     'allowedTools':['set_active_studio','script_read'],
     'companyInspection':{'project':str(root),'select':select,'reads':[read]}}}}),encoding='utf-8')
    client = Mock()
-   client.request.side_effect = [
-    {'tools':[{'name':call['tool'],'inputSchema':{'type':'object',
+   client.tools.return_value = [{'name':call['tool'],'inputSchema':{'type':'object',
       'properties':{key:{'type':'string'} for key in call['arguments']},
-      'required':list(call['arguments'])}} for call in (select, read)]},
+      'required':list(call['arguments'])}} for call in (select, read)]
+   client.request.side_effect = [
     {},
     {'content':[{'type':'text','text':'Observed fixture source'}]},
    ]
@@ -38,7 +38,7 @@ class Tests(unittest.TestCase):
    ):
     bridge.return_value.__enter__.return_value = client
     result = desktop_tools.mcp('mcp-status','Fixture')
-   assert [call.args[1]['name'] for call in client.request.call_args_list[1:]] == ['set_active_studio','script_read']
+   assert [call.args[1]['name'] for call in client.request.call_args_list] == ['set_active_studio','script_read']
    assert result == {'studio_status':[{'tool':'script_read','text':'Observed fixture source'}]}
 
  def test_invalid_later_call_cannot_partially_execute_scenario(self):

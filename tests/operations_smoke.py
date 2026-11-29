@@ -103,7 +103,7 @@ def fixture_gateway():
 
 
 @contextmanager
-def live_backend(binary, folder, gateway_port):
+def live_backend(binary, folder, gateway_port, company_studio=False):
     from test_mcp import FAKE
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -129,6 +129,31 @@ def live_backend(binary, folder, gateway_port):
     env["AE_MCP_CONFIG"] = str(mcp_config)
     env["AE_COMPANY_STUDIO_SERVER"] = "Studio_Compatible_Fixture"
     env["AE_PYTHON_EXE"] = sys.executable
+    if company_studio:
+        from test_studio_session import SERVER
+        mcp.write_text(SERVER, encoding="utf-8")
+        spec = {
+            "command": sys.executable, "args": [str(mcp), str(folder / "company-studio.jsonl")],
+            "allowedTools": ["get_studio_state", "start_stop_play", "screen_capture",
+                             "get_console_output", "user_keyboard_input"],
+            "companyInspection": {"project":str(folder/"project"), "studio_id":"fixture-instance"},
+        }
+        mcp_config.write_text(json.dumps({"mcpServers":{"Studio_Compatible_Fixture":spec}}), encoding="utf-8")
+        profile = folder / "company-pc.json"
+        profile.write_text(json.dumps({
+            "device":"pc","server":"Studio_Compatible_Fixture",
+            "project":str(folder/"project"),"studio_id":"fixture-instance",
+            "confirmed_test_copy":True,"confirmed_device_mode":True,
+            "state":{"path":["mode"],"edit":"edit","play":"play"},
+            "scenario":"Verify movement", "max_actions":1,
+            "start":{"tool":"start_stop_play","arguments":{"mode":"start"}},
+            "stop":{"tool":"start_stop_play","arguments":{"mode":"stop"}},
+            "capture":{"tool":"screen_capture","arguments":{}},
+            "console":{"tool":"get_console_output","arguments":{}},
+            "actions":{"move":{"tool":"user_keyboard_input","arguments":{"key":"W"}}},
+            "regression":{"sequence":["move"],"expect_console":["FIXTURE_MOVED"]},
+        }), encoding="utf-8")
+        env["AE_COMPANY_PC_REGRESSION"] = str(profile)
     if os.name != "nt":
         cli = folder / "codex-fixture"
         cli.write_text(
@@ -204,6 +229,51 @@ def live_backend(binary, folder, gateway_port):
     finally:
         server.terminate()
         server.wait(timeout=10)
+
+
+def check_company_studio_regression(binary):
+    with tempfile.TemporaryDirectory() as temp, fixture_gateway() as (port, fixture):
+        folder = Path(temp)
+        with live_backend(binary, folder, port, company_studio=True) as (req, _):
+            checked = req("/v1/providers/check", {"key": KEY, "authorize_configuration": True})
+            req("/v1/providers/activate", {"provider": "freellmapi", "model": MODELS[0],
+                                         "confirm_free": True, "discovery": checked["discovery"]})
+            req("/v1/queue/pause", {"paused":False})
+            result = req("/v1/company/chat", {"instruction":"Improve the Roblox gamepass icon",
+                         "mode":"quality","inspect_studio":True}, status=202)
+            path = f"/v1/company/chat/{result['thread']}"
+            planned = wait_until(req, path, lambda state: state["plan_ready"])
+            assert planned["context"]["studio_inspection"] == "observed", planned
+            task = next(t for t in planned["tasks"] if t["concept"] == "Studio regression")
+            assert task["agent"] == "pc-18-plus" and task["status"] == "queued"
+            assert not (folder/"playtests"/str(task["id"])).exists()
+            decision = f"/v1/studio/missions/{result['workflow']}/decision"
+            req(decision, {"phase":"plan","decision":"approve","snapshot_hash":planned["plan_hash"]})
+            reviewed = wait_until(req, path, lambda state: state["delivery_ready"])
+            finished = next(t for t in reviewed["tasks"] if t["id"] == task["id"])
+            assert finished["status"] == "awaiting_approval", finished
+            evidence = json.loads(finished["result"])
+            assert evidence["play_state_confirmed"] and evidence["edit_state_restored"]
+            assert evidence["expected_console"]["FIXTURE_MOVED"]
+            assert (folder/"playtests"/str(task["id"])/"01.png").exists()
+            assert any(e["kind"] == "retrieve" and e["task"] == task["id"] for e in reviewed["trace"])
+            assert all(str(folder/"company-pc.json") not in str(call) for call in fixture)
+            profile = folder/"company-pc.json"
+            scenario = json.loads(profile.read_text(encoding="utf-8"))
+            scenario["regression"]["expect_console"] = ["MISSING_FIXTURE_ASSERTION"]
+            profile.write_text(json.dumps(scenario), encoding="utf-8")
+            next_case = req("/v1/company/chat", {"instruction":"Check the revised Roblox gamepass icon",
+                            "mode":"quality","inspect_studio":True}, status=202)
+            follow = f"/v1/company/chat/{next_case['thread']}"
+            planned = wait_until(req, follow, lambda state: state["plan_ready"])
+            req(f"/v1/studio/missions/{next_case['workflow']}/decision",
+                {"phase":"plan","decision":"approve","snapshot_hash":planned["plan_hash"]})
+            triaged = wait_until(req, follow, lambda state: any(t["concept"]=="Studio evidence triage"
+                                and t["status"]=="completed" for t in state["tasks"]))
+            test = next(t for t in triaged["tasks"] if t["concept"] == "Studio regression")
+            triage = [t for t in triaged["tasks"] if t["concept"] == "Studio evidence triage"]
+            assert test["status"] == "failed" and len(triage) == 1 and triage[0]["agent"] == "qa-engineer"
+    print("Approved Company mission executed a scoped PC regression over stdio against a Studio fixture")
 
 
 def check_scripted_studio_regression(req, folder):
@@ -898,3 +968,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    check_company_studio_regression(Path(sys.argv[1]).resolve())

@@ -688,8 +688,9 @@ impl Studio {
     fn spawn_tool(&self, mode: String, args: Vec<String>) {
         let tx = self.tool_tx.clone();
         let ctx = self.ctx.clone();
+        let project = self.data("project")["project"].as_str().map(str::to_owned);
         std::thread::spawn(move || {
-            let res = std::process::Command::new(std::env::var_os("AE_PYTHON_EXE").unwrap_or_else(
+            let mut command = std::process::Command::new(std::env::var_os("AE_PYTHON_EXE").unwrap_or_else(
                 || {
                     if cfg!(windows) {
                         "python".into()
@@ -697,11 +698,12 @@ impl Studio {
                         "python3".into()
                     }
                 },
-            ))
-            .arg("tools/desktop_tools.py")
-            .arg(mode)
-            .args(args)
-            .output();
+            ));
+            command.arg("tools/desktop_tools.py").arg(mode).args(args);
+            if let Some(project) = project {
+                command.env("NEXUS_PROJECT", project);
+            }
+            let res = command.output();
             let out = match res {
                 Ok(o) => format!(
                     "Exit {}\n{}\n{}",
