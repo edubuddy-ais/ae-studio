@@ -121,12 +121,20 @@ class Client:
 
 def run_scenario(c,steps,allowed):
     if not 1<=len(steps)<=30:raise ValueError('1–30 steps required')
-    names={x['name'] for x in c.tools()}; results=[]
-    for step in steps:
-        n=step['tool']; args=step.get('arguments',{})
-        if n not in allowed or n not in names:raise ValueError(f'Tool not allowed or available: {n}')
-        result=c.call(n,args);results.append({'tool':n,'result':result})
-    return results
+    schemas = {tool['name']: tool.get('inputSchema') for tool in c.tools()}
+    # Validate the whole batch before any steps can affect a live session.
+    approved = [validate_approved_call(step, allowed, schemas) for step in steps]
+    return [{'tool': name, 'result': c.call(name, args)} for name, args in approved]
+
+def validate_approved_call(payload, allowed, schemas):
+    if not isinstance(payload, dict) or set(payload) - {'tool', 'arguments'}:
+        raise ValueError('Expected one tool name and its arguments')
+    name = payload.get('tool')
+    if not isinstance(name, str) or name not in allowed or name not in schemas:
+        raise ValueError('Tool is not allowlisted and available on this server')
+    args = payload.get('arguments', {})
+    validate_call_arguments(schemas[name], args, name)
+    return name, args
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('config');p.add_argument('server');p.add_argument('action',choices=['list','scenario','call']);p.add_argument('--input');p.add_argument('--output');p.add_argument('--approve',action='store_true');a=p.parse_args()
@@ -138,8 +146,8 @@ def main():
             payload=json.loads(pathlib.Path(a.input).read_text(encoding='utf-8'));allowed=set(spec.get('allowedTools',[]))
             if a.action=='scenario':result=run_scenario(c,payload,allowed & PLAY_TOOLS)
             else:
-                if payload['tool'] not in allowed or payload['tool'] not in {x['name'] for x in c.tools()}:raise ValueError('Tool not allowlisted')
-                result=c.call(payload['tool'],payload.get('arguments',{}))
+                schemas = {tool['name']: tool.get('inputSchema') for tool in c.tools()}
+                result = c.call(*validate_approved_call(payload, allowed, schemas))
     data=json.dumps(result,ensure_ascii=False,indent=2)
     if a.output:
         with open(a.output,'x',encoding='utf-8') as f:f.write(data)

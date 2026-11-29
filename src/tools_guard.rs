@@ -1,4 +1,96 @@
 use super::*;
+use std::io::Read;
+
+fn executable_exists(name: &str) -> bool {
+    let usable = |path: &FsPath| {
+        path.metadata().is_ok_and(|metadata| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            metadata.is_file()
+        })
+    };
+    let path = FsPath::new(name);
+    if path.components().count() > 1 {
+        return path.is_absolute() && usable(path);
+    }
+    let executable = if name.to_ascii_lowercase().ends_with(env::consts::EXE_SUFFIX) {
+        name.to_owned()
+    } else {
+        format!("{name}{}", env::consts::EXE_SUFFIX)
+    };
+    env::var_os("PATH").is_some_and(|paths| {
+        env::split_paths(&paths)
+            .any(|directory| directory.is_absolute() && usable(&directory.join(&executable)))
+    })
+}
+
+pub async fn status(State(a): State<App>, headers: HeaderMap) -> ResultApi<Json<Value>> {
+    auth(&a, &headers)?;
+    let report = tokio::task::spawn_blocking(|| {
+        let detected = |var, name| {
+            let configured = env::var(var).ok();
+            if executable_exists(configured.as_deref().unwrap_or(name)) {
+                "detected"
+            } else if configured.is_some() {
+                "configured_path_missing"
+            } else {
+                "not_on_path"
+            }
+        };
+        let config = env::var_os("AE_MCP_CONFIG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("config/mcp.json"));
+        let server =
+            env::var("AE_COMPANY_STUDIO_SERVER").unwrap_or_else(|_| "Roblox_Studio".into());
+        let studio = match fs::File::open(config) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                let config = file
+                    .take(128 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()
+                    .filter(|&size| size <= 128 * 1024)
+                    .and_then(|_| {
+                        serde_json::from_slice::<Value>(
+                            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+                        )
+                        .ok()
+                    });
+                match config
+                    .as_ref()
+                    .and_then(|value| value["mcpServers"].as_object())
+                {
+                    Some(servers)
+                        if servers
+                            .get(&server)
+                            .and_then(|spec| spec["command"].as_str())
+                            .is_some_and(|cmd| !cmd.trim().is_empty()) =>
+                    {
+                        "configured"
+                    }
+                    Some(_) => "selected_server_missing",
+                    None => "invalid_configuration",
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "not_configured",
+            Err(_) => "unreadable_configuration",
+        };
+        json!({
+            "blender":detected("AE_BLENDER_EXE","blender"),
+            "luau":detected("AE_LUAU_COMPILE","luau-compile"),
+            "rojo":detected("AE_ROJO_EXE","rojo"),
+            "git":if executable_exists("git") { "detected" } else { "not_on_path" },
+            "studio_mcp":studio
+        })
+    })
+    .await
+    .map_err(internal)?;
+    Ok(Json(report))
+}
 
 pub fn active(db: &Connection) -> rusqlite::Result<bool> {
     db.query_row(

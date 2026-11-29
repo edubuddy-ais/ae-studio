@@ -688,6 +688,26 @@ impl Studio {
         });
         skin::card(ui, |ui| {
             skin::card_title(ui, Icon::Folder, "Project tools");
+            let status = self.data("tool_status");
+            if let Some(states) = status.as_object() {
+                for (key, name) in [("studio_mcp", "Studio MCP"), ("blender", "Blender"),
+                    ("luau", "Luau compiler"), ("rojo", "Rojo"), ("git", "Git")]
+                {
+                    let label = match states.get(key).and_then(Value::as_str).unwrap_or_default() {
+                        "detected" => "Executable detected",
+                        "configured" => "Configured · connection unchecked",
+                        "configured_path_missing" => "Configured executable missing",
+                        "not_on_path" => "Executable not on PATH",
+                        "selected_server_missing" => "Selected server missing",
+                        "invalid_configuration" | "unreadable_configuration" => "Check configuration",
+                        _ => "Not configured",
+                    };
+                    ui.label(skin::subtle(format!("{name} · {label}")));
+                }
+            }
+            if skin::button(ui, Icon::Refresh, "Check tool setup", false).clicked() {
+                self.send("tool_status", "/v1/tools/status", None);
+            }
             if skin::button(ui, Icon::Folder, "Browse library", false).clicked() {
                 self.navigate(6);
             }

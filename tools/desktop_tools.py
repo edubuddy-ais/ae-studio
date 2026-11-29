@@ -1,6 +1,6 @@
 """Explicit owner-run native desktop tool dispatch; no shell or model-chosen paths."""
 import json, os, pathlib, subprocess, sys, tempfile
-from mcp_bridge import Client, SECRET_NAMES
+from mcp_bridge import Client, SECRET_NAMES, validate_approved_call
 from agent_playtest import run as playtest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 CONFIG=pathlib.Path(os.environ.get('AE_MCP_CONFIG',ROOT/'config'/'mcp.json'))
@@ -97,7 +97,14 @@ def mcp(mode,server,filename=None):
                 if name not in allowed or not isinstance(schema,dict) or schema.get('type')!='object' or schema.get('required'):
                     continue
                 calls.append((name,{}))
-            calls.extend(company_reads(spec,discovered,allowed))
+            reads = company_reads(spec, discovered, allowed)
+            selector = spec.get('companyInspection', {}).get('select')
+            if reads and selector is not None:
+                name, args = validate_approved_call(selector, allowed & {'set_active_studio'}, discovered)
+                if not args:
+                    raise ValueError('Select an explicit Studio instance for project inspection')
+                c.request('tools/call', {'name': name, 'arguments': args}, timeout=1.25)
+            calls.extend(reads)
             for name,args in calls:
                 result=c.request('tools/call',{'name':name,'arguments':args},timeout=1.25)
                 if result.get('isError'):
@@ -110,16 +117,16 @@ def mcp(mode,server,filename=None):
             if not observed:
                 raise ValueError('No allowlisted Roblox Studio status tool with a compatible schema returned textual evidence')
             return {'studio_status':observed}
-        p=json.loads(pathlib.Path(filename).read_text(encoding='utf-8-sig'));name=p['tool']
-        if name not in set(spec.get('allowedTools',[])) or name not in {t['name'] for t in c.tools()}:raise ValueError('Tool not allowlisted or discovered')
-        if not isinstance(p.get('arguments'),dict):raise ValueError('Arguments must be an object')
-        result=c.call(name,p['arguments']);return result
+        payload = json.loads(pathlib.Path(filename).read_text(encoding='utf-8-sig'))
+        schemas = {tool['name']: tool.get('inputSchema') for tool in c.tools()}
+        return c.call(*validate_approved_call(payload, set(spec.get('allowedTools', [])), schemas))
 
 def main():
     mode,*args=sys.argv[1:]
     if mode=='blender':result=blender(*args)
     elif mode=='company-model':result=company_model(*args)
-    elif mode in ('mcp-list','mcp-call','mcp-status'):result=mcp(mode,*args)
+    elif mode=='mcp-status':result=studio_probe(*args)
+    elif mode in ('mcp-list','mcp-call'):result=mcp(mode,*args)
     elif mode=='playtest':result=playtest(CONFIG,*args)
     elif mode=='upload':
         from roblox_upload import upload_spec
@@ -129,4 +136,20 @@ def main():
         result=generate(*args)
     else:raise ValueError('Unsupported desktop action')
     print(json.dumps(result,ensure_ascii=False,indent=2))
+
+def studio_probe(server):
+    # Keep paths, arguments and server output out of connection errors.
+    try:
+        return mcp('mcp-status', server)
+    except FileNotFoundError:
+        return {'blocked': 'The Studio MCP configuration or its executable could not be found'}
+    except KeyError:
+        return {'blocked': 'The selected Studio MCP server is missing or incomplete in the configuration'}
+    except (TimeoutError, EOFError, BrokenPipeError):
+        return {'blocked': 'The configured Studio MCP server closed or timed out'}
+    except (ValueError, TypeError, AttributeError):
+        return {'blocked': 'The Studio MCP configuration or discovered tool schema could not provide approved reads'}
+    except (RuntimeError, OSError):
+        return {'blocked': 'The configured Studio MCP server failed to start or rejected the inspection'}
+
 if __name__=='__main__':main()

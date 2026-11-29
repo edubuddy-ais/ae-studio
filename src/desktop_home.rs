@@ -711,6 +711,10 @@ impl Studio {
             }
             if r["new_work_paused_for_ram"] == true {
                 skin::status(ui, skin::AMBER, "Work paused for available memory");
+            } else if let (Some(effective), Some(max)) =
+                (r["effective_workers"].as_u64(), r["max_workers"].as_u64())
+            {
+                ui.label(skin::subtle(format!("Worker capacity  {effective} / {max}")));
             }
         });
     }

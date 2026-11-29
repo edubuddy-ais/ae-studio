@@ -1,5 +1,5 @@
 import json, os, pathlib, sys, tempfile, unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'tools'))
 from mcp_bridge import Client,run_scenario
 import desktop_tools
@@ -14,6 +14,44 @@ for line in sys.stdin:
  print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':r}),flush=True)
 '''
 class Tests(unittest.TestCase):
+ def test_company_inspection_selects_owner_instance_before_reading(self):
+  with tempfile.TemporaryDirectory() as folder:
+   root = pathlib.Path(folder)
+   config = root / 'mcp.json'
+   select = {'tool':'set_active_studio','arguments':{'id':'disposable'}}
+   read = {'tool':'script_read','arguments':{'path':'game.Workspace.Module'}}
+   config.write_text(json.dumps({'mcpServers':{'Fixture':{
+    'allowedTools':['set_active_studio','script_read'],
+    'companyInspection':{'project':str(root),'select':select,'reads':[read]}}}}),encoding='utf-8')
+   client = Mock()
+   client.request.side_effect = [
+    {'tools':[{'name':call['tool'],'inputSchema':{'type':'object',
+      'properties':{key:{'type':'string'} for key in call['arguments']},
+      'required':list(call['arguments'])}} for call in (select, read)]},
+    {},
+    {'content':[{'type':'text','text':'Observed fixture source'}]},
+   ]
+   with (
+    patch.object(desktop_tools,'CONFIG',config),
+    patch.dict(os.environ,{'NEXUS_PROJECT':str(root)}),
+    patch.object(desktop_tools,'Client') as bridge,
+   ):
+    bridge.return_value.__enter__.return_value = client
+    result = desktop_tools.mcp('mcp-status','Fixture')
+   assert [call.args[1]['name'] for call in client.request.call_args_list[1:]] == ['set_active_studio','script_read']
+   assert result == {'studio_status':[{'tool':'script_read','text':'Observed fixture source'}]}
+
+ def test_invalid_later_call_cannot_partially_execute_scenario(self):
+  client = Mock()
+  client.tools.return_value = [
+   {'name':'get_studio_state','inputSchema':{'type':'object'}},
+   {'name':'start_stop_play','inputSchema':{'type':'object','required':['mode'],
+     'properties':{'mode':{'type':'string','enum':['start','stop']}}}},
+  ]
+  steps = [{'tool':'get_studio_state'}, {'tool':'start_stop_play','arguments':{'mode':'invalid'}}]
+  with self.assertRaisesRegex(ValueError, 'outside the supported values'):
+   run_scenario(client, steps, {'get_studio_state','start_stop_play'})
+  client.call.assert_not_called()
  def test_studio_status_uses_only_discovered_read_only_allowlist(self):
   with tempfile.TemporaryDirectory() as td:
    root=pathlib.Path(td)

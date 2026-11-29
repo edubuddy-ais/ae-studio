@@ -437,6 +437,7 @@ pub struct ResourceSampler {
     cpu_percent: Option<f32>,
     sampled: std::time::Instant,
     threshold: u64,
+    parallel_cpu_limit: f32,
 }
 
 impl ResourceSampler {
@@ -458,6 +459,9 @@ impl ResourceSampler {
             cpu_percent: None,
             sampled: std::time::Instant::now(),
             threshold,
+            parallel_cpu_limit: env::var("NEXUS_PARALLEL_CPU_PERCENT")
+                .ok().and_then(|value| value.parse::<u8>().ok())
+                .unwrap_or(85).clamp(20, 100) as f32,
         };
         sample.read();
         sample
@@ -517,27 +521,43 @@ impl ResourceSampler {
     fn low_memory(&self) -> bool {
         self.total_ram > 0 && self.available_ram < self.threshold
     }
+
+    fn worker_capacity(&self, ceiling: usize) -> usize {
+        if self.low_memory() {
+            0
+        } else if self.total_ram == 0
+            || self.available_ram < self.threshold + 512 * 1024 * 1024
+            || self.cpu_percent.is_some_and(|cpu| cpu >= self.parallel_cpu_limit && self.parallel_cpu_limit < 100.)
+        {
+            ceiling.min(1)
+        } else {
+            ceiling
+        }
+    }
 }
 
-pub fn low_memory(a: &App) -> bool {
+pub fn worker_capacity(a: &App, ceiling: usize) -> usize {
     let Ok(mut sample) = a.resources.lock() else {
-        return true;
+        return 0;
     };
     sample.refresh();
-    sample.low_memory()
+    sample.worker_capacity(ceiling)
 }
 
 pub async fn resources(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
     let mut sample = a.resources.lock().map_err(internal)?;
     sample.refresh();
+    let ceiling = company_worker_limit();
     Ok(Json(json!({
         "system_ram_bytes":sample.total_ram,
         "available_ram_bytes":sample.available_ram,
         "cpu_percent":sample.cpu_percent,
         "new_work_paused_for_ram":sample.low_memory(),
         "threshold_bytes":sample.threshold,
-        "max_workers":1,"vram_monitoring":false
+        "max_workers":ceiling,
+        "effective_workers":sample.worker_capacity(ceiling),
+        "vram_monitoring":false
     })))
 }
 #[derive(Deserialize)]
@@ -546,6 +566,24 @@ pub struct Followup {
     prompt: String,
     #[serde(default)]
     skills: Vec<String>,
+}
+
+#[cfg(test)]
+#[test]
+fn memory_and_cpu_pressure_bound_new_worker_claims() {
+    let mut sample = ResourceSampler::new();
+    sample.total_ram = 8 * 1024 * 1024 * 1024;
+    sample.parallel_cpu_limit = 85.;
+    sample.available_ram = sample.threshold - 1;
+    assert_eq!(sample.worker_capacity(2), 0);
+    sample.available_ram = sample.threshold;
+    assert_eq!(sample.worker_capacity(2), 1);
+    sample.available_ram += 1024 * 1024 * 1024;
+    sample.cpu_percent = Some(90.);
+    assert_eq!(sample.worker_capacity(2), 1);
+    sample.cpu_percent = Some(35.);
+    assert_eq!(sample.worker_capacity(2), 2);
+    assert_eq!(sample.worker_capacity(1), 1);
 }
 pub async fn followup(
     State(a): State<App>,

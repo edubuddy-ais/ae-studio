@@ -465,7 +465,8 @@ pub async fn send(
         evidence["edit_reference"] = json!({"path":script["path"],"digest":script["digest"]});
     }
     if request.inspect_studio || env::var("AE_COMPANY_STUDIO_STATUS").ok().as_deref() == Some("1") {
-        let (state, report) = inspect_studio(&a).await;
+        let server = env::var("AE_COMPANY_STUDIO_SERVER").unwrap_or_else(|_| "Roblox_Studio".into());
+        let (state, report) = inspect_studio(&a, &server).await;
         evidence["studio_inspection"] = json!(state);
         evidence["studio_status"] = report;
     }
@@ -912,9 +913,14 @@ pub(crate) fn queue_assistance(db: &Connection, task: i64, result: &str) -> Resu
     Ok(())
 }
 
-async fn inspect_studio(a: &App) -> (&'static str, Value) {
+async fn inspect_studio(a: &App, server: &str) -> (&'static str, Value) {
     if a.mock {
         return ("not_run", json!("Mock workspace"));
+    }
+    if server.is_empty() || server.len() > 40
+        || !server.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return ("blocked", json!("Invalid company Studio server name"));
     }
     let config = env::var_os("AE_MCP_CONFIG")
         .map(PathBuf::from)
@@ -943,8 +949,9 @@ async fn inspect_studio(a: &App) -> (&'static str, Value) {
     });
     let mut command = Command::new(python);
     command
-        .args(["tools/desktop_tools.py", "mcp-status", "Roblox_Studio"])
+        .args(["tools/desktop_tools.py", "mcp-status", server])
         .env("AE_MCP_CONFIG", config)
+        .env("NEXUS_PROJECT", &a.project)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -964,6 +971,9 @@ async fn inspect_studio(a: &App) -> (&'static str, Value) {
             return None;
         }
         let value = serde_json::from_slice::<Value>(&bytes).ok()?;
+        if let Some(blocked) = value["blocked"].as_str() {
+            return Some(("blocked", json!(providers::redact(a, chars(blocked, 300)))));
+        }
         let entries = value["studio_status"].as_array()?;
         let report: Vec<_> = entries
             .iter()
@@ -983,10 +993,10 @@ async fn inspect_studio(a: &App) -> (&'static str, Value) {
                 .then(|| json!({"tool":tool,"text":providers::redact(a,chars(text,1200))}))
             })
             .collect();
-        (!report.is_empty()).then_some(report)
+        (!report.is_empty()).then(|| ("observed", json!(report)))
     };
     match tokio::time::timeout(Duration::from_secs(10), operation).await {
-        Ok(Some(report)) => ("observed", json!(report)),
+        Ok(Some(result)) => result,
         Ok(None) => (
             "blocked",
             json!("Studio did not return an allowlisted status response"),

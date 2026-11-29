@@ -818,11 +818,12 @@ fn claim(a: &App, workers: usize) -> Result<Option<(i64, NewTask)>, String> {
 }
 async fn worker(a: App, workers: usize) {
     loop {
-        if workflow::low_memory(&a) {
+        let capacity = workflow::worker_capacity(&a, workers);
+        if capacity == 0 {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        if let Ok(Some((id, t))) = claim(&a, workers) {
+        if let Ok(Some((id, t))) = claim(&a, capacity) {
             let aa = a.clone();
             let tt = NewTask {
                 agent: t.agent.clone(),
@@ -1070,6 +1071,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/checkpoints/{id}/lab", post(checkpoints::lab))
         .route("/v1/checkpoints/{id}/lab/check", post(checkpoints::check_lab))
         .route("/v1/tools/begin", post(tools_guard::begin))
+        .route("/v1/tools/status", get(tools_guard::status))
         .route("/v1/tools/end", post(tools_guard::end))
         .route("/v1/project/scan", get(extension::scan))
         .route("/v1/library/reusable", get(reusable::list).post(reusable::save))

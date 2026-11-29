@@ -111,6 +111,7 @@ def live_backend(binary, folder, gateway_port):
                NEXUS_PROJECT=str(folder/"project"), NEXUS_VAULT=str(folder/"vault"),
                NEXUS_KNOWLEDGE=str(folder/"knowledge"), NEXUS_FREELLMAPI_PORT=str(gateway_port),
                NEXUS_DAILY_REQUESTS="60", NEXUS_ENABLE_CLI="0", AE_COMPANY_WORKERS="2",
+               NEXUS_PARALLEL_CPU_PERCENT="100",
                ROBLOX_API_KEY="test-fixture-no-external-use", AE_ROBLOX_USER_ID="101",
                AE_ROBLOX_UNIVERSE_ID="202")
     for name in ("GROQ_API_KEY", "FREELLMAPI_API_KEY", "GEMINI_API_KEY"):
@@ -120,11 +121,12 @@ def live_backend(binary, folder, gateway_port):
     mcp = folder / "fixture-studio.py"
     mcp.write_text(FAKE, encoding="utf-8")
     mcp_config = folder / "mcp.json"
-    mcp_config.write_text(json.dumps({"mcpServers":{"Roblox_Studio":{
+    mcp_config.write_text(json.dumps({"mcpServers":{"Studio_Compatible_Fixture":{
         "command":sys.executable,"args":[str(mcp)],"allowedTools":["get_studio_state"]
     }}}),encoding="utf-8")
     env["AE_WORKSPACE_PROFILE"]=str(folder/"workspace.json")
     env["AE_MCP_CONFIG"] = str(mcp_config)
+    env["AE_COMPANY_STUDIO_SERVER"] = "Studio_Compatible_Fixture"
     env["AE_PYTHON_EXE"] = sys.executable
     if os.name != "nt":
         cli = folder / "codex-fixture"
@@ -503,8 +505,10 @@ def check_project_director(req):
 def check_fire_sword_plan(req):
     req("/v1/queue/pause", {"paused": True})
     sent = req("/v1/company/chat", {
-        "instruction": "Create a high-quality stylized fire sword for an R6 Roblox character with five abilities, "
-                       "professional animations, layered flame VFX, synchronized sound effects and optimized combat scripts."
+        "instruction": "Create a professional stylized flame katana for an R6 Roblox character with five unique "
+                       "abilities, custom models, fluid combat animations, layered flame VFX, synchronized sound "
+                       "effects and optimized combat scripts. Integrate everything into Roblox Studio and test "
+                       "the completed weapon."
     }, status=202)
     path = f"/v1/company/chat/{sent['thread']}"
     detail = req(path)
@@ -640,6 +644,11 @@ def main():
                 time.sleep(.1)
             assert 0 <= resource["cpu_percent"] <= 100, resource
             assert 0 < resource["available_ram_bytes"] <= resource["system_ram_bytes"], resource
+            assert resource["max_workers"] == 2 and 0 <= resource["effective_workers"] <= 2, resource
+            tools = req("/v1/tools/status")
+            assert tools["studio_mcp"] == "configured", tools
+            if env.get("AE_LUAU_COMPILE"):
+                assert tools["luau"] == "detected", tools
             assert req("/v1/queue/pause", {"paused": True})["paused"]
             check_workspace_selection(req, folder)
             check_checkpoints(req, folder)

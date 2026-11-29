@@ -40,6 +40,7 @@ impl Studio {
     }
 
     pub(super) fn refresh_collaboration(&mut self) {
+        self.send("tool_status", "/v1/tools/status", None);
         match self.studio_tab {
             3 => {
                 self.send("av_plans", "/v1/audiovisual", None);
