@@ -60,7 +60,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cannot read package license metadata' }
           python packaging/build_windows.py --binaries target/release --metadata "$env:RUNNER_TEMP/ae-metadata.json" --makensis "$nsis" --output dist
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-          ./tests/install_smoke.ps1 -Installer dist/DRZCollective-Setup.exe
+          $portable = @(Get-ChildItem dist -Filter '*-portable-x64.zip')
+          if ($portable.Count -ne 1) { throw 'Expected exactly one portable bundle' }
+          ./tests/install_smoke.ps1 -Installer dist/DRZCollective-Setup.exe -Portable $portable[0].FullName
       - if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_installer))
         uses: actions/upload-artifact@v4
         with:

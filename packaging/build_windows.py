@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import shutil
+import struct
 import subprocess
 import tempfile
 import tomllib
@@ -15,6 +16,16 @@ PYTHON_DIGEST = "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e
 PYTHON_URL = f"https://api.nuget.org/v3-flatcontainer/python/{PYTHON_VERSION}/python.{PYTHON_VERSION}.nupkg"
 ROOT = Path(__file__).resolve().parents[1]
 BINARIES = ("AeStudio.exe", "ae-studio.exe", "nexus-backend.exe")
+
+
+def require_x64(path):
+    with path.open("rb") as binary:
+        header = binary.read(64)
+        if len(header) == 64 and header[:2] == b"MZ":
+            binary.seek(struct.unpack_from("<I", header, 60)[0])
+            if binary.read(6) == b"PE\0\0\x64\x86":
+                return
+    raise ValueError(f"Expected a Windows x64 executable: {path.name}")
 
 
 def install_runtime(source, target):
@@ -74,6 +85,7 @@ def build(args):
         stage = Path(temp) / "DRZ Collective"
         stage.mkdir()
         for name in BINARIES:
+            require_x64(args.binaries / name)
             shutil.copyfile(args.binaries / name, stage / name)
         for folder in ("tools", "knowledge", "templates"):
             shutil.copytree(ROOT / folder, stage / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -84,6 +96,7 @@ def build(args):
         shutil.copyfile(ROOT / "packaging/START-HERE.txt", stage / "START-HERE.txt")
         shutil.copyfile(ROOT / "src/desktop_assets/drz.ico", stage / "DRZCollective.ico")
         install_runtime(args.python_package or Path(temp) / "python.nupkg", stage / "runtime")
+        require_x64(stage / "runtime/python.exe")
         subprocess.run(
             [args.makensis, f"-DOUTPUT={setup}", f"-DSTAGE={stage}", f"-DVERSION={version}", str(ROOT / "packaging/windows.nsi")],
             check=True, cwd=ROOT,

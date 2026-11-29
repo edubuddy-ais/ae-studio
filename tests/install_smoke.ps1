@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Installer)
+param([Parameter(Mandatory)][string]$Installer, [string]$Portable)
 $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('Ae Studio install test ' + [guid]::NewGuid())
 $program = Join-Path $root 'Program Files'
@@ -45,6 +45,28 @@ try {
     Run-Checked $python '-I -c "import json, ssl, sqlite3, subprocess; print(ssl.OPENSSL_VERSION)"'
     $note = Join-Path $env:AE_LAUNCHER_DATA 'Workspace\Vault\installer-verification.md'
     Set-Content -LiteralPath $note -Value 'Preserve workspace data on uninstall.'
+    $userFiles = @(Get-ChildItem -LiteralPath $workspaceData -Recurse -File |
+        Where-Object { $_.Name -in @('nexus.sqlite', 'launcher-key.dpapi') })
+    if (@($userFiles | Where-Object Name -eq 'nexus.sqlite').Count -lt 2 -or
+        @($userFiles | Where-Object Name -eq 'launcher-key.dpapi').Count -lt 2) {
+        throw 'The launcher did not persist both workspaces and their credentials'
+    }
+    $hashes = @{}
+    foreach ($file in $userFiles) {
+        $hashes[$file.FullName] = (Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+    Run-Checked $setup "/S /D=$program"
+    foreach ($path in $hashes.Keys) {
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $hashes[$path]) {
+            throw "Reinstall changed workspace state: $path"
+        }
+    }
+    Run-Checked $app '--check'
+    if ($Portable) {
+        $extract = Join-Path $root 'Portable'
+        Expand-Archive -LiteralPath $Portable -DestinationPath $extract
+        Run-Checked (Join-Path $extract 'DRZ Collective\AeStudio.exe') '--check'
+    }
     Run-Checked (Join-Path $program 'Uninstall.exe') '/S'
     for ($attempt=0; $attempt -lt 50 -and (Test-Path $app); $attempt++) { Start-Sleep -Milliseconds 100 }
     if ((Test-Path $app) -or -not (Test-Path -LiteralPath $note) -or
