@@ -147,6 +147,8 @@ pub struct ExternalBegin {
     agent: String,
     scenario: String,
     device: String,
+    #[serde(default)]
+    deterministic: bool,
 }
 pub async fn external_begin(
     State(a): State<App>,
@@ -163,14 +165,18 @@ pub async fn external_begin(
     {
         return Err(bad("Invalid live tester profile"));
     }
-    providers::vision_route(&a).map_err(bad)?;
+    if !d.deterministic {
+        providers::vision_route(&a).map_err(bad)?;
+    }
     let t = NewTask {
         agent: d.agent,
         prompt: providers::redact(
             &a,
             format!(
-                "Owner-authorized {} input simulation: {}",
-                d.device, d.scenario
+                "Owner-authorized {} {}: {}",
+                d.device,
+                if d.deterministic { "Studio console regression" } else { "input simulation" },
+                d.scenario
             ),
         ),
         skills: vec!["roblox-playtesting".into()],

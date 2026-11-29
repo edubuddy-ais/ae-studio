@@ -182,6 +182,74 @@ def live_backend(binary, folder, gateway_port):
         server.wait(timeout=10)
 
 
+def check_scripted_studio_regression(req, folder):
+    import agent_playtest
+    from unittest.mock import patch
+
+    server = folder / "regression-studio.py"
+    server.write_text("""import json,sys
+calls = []
+arguments = {
+    'set_active_studio': {'id': {'type': 'string'}},
+    'start_stop_play': {'mode': {'type': 'string', 'enum': ['start', 'stop']}},
+    'screen_capture': {}, 'get_console_output': {},
+    'user_keyboard_input': {'key': {'type': 'string'}},
+}
+for line in sys.stdin:
+    message = json.loads(line)
+    if 'id' not in message:
+        continue
+    method = message['method']
+    if method == 'initialize':
+        result = {'protocolVersion': '2025-06-18'}
+    elif method == 'tools/list':
+        result = {'tools': [{'name': name, 'inputSchema': {'type': 'object',
+            'properties': props, 'required': list(props)}} for name, props in arguments.items()]}
+    else:
+        call = message['params']
+        tool = call['name']
+        if tool == 'user_keyboard_input':
+            assert 'start' in calls and call['arguments']['key']=='W'
+            calls.append('walk')
+        if tool == 'start_stop_play':
+            calls.append(call['arguments']['mode'])
+        marker = 'Fixture movement ready' if tool=='get_console_output' and 'walk' in calls else ''
+        result = {'content': [{'type': 'text', 'text': marker}]}
+    print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}), flush=True)
+assert 'stop' in calls
+""", encoding="utf-8")
+    methods = ["set_active_studio", "start_stop_play", "screen_capture", "get_console_output", "user_keyboard_input"]
+    config = folder / "regression-mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"StudioCompatibleFixture": {
+        "command": sys.executable, "args": [str(server)], "allowedTools": methods,
+    }}}), encoding="utf-8")
+    profile = folder / "regression-profile.json"
+    profile.write_text(json.dumps({
+        "server":"StudioCompatibleFixture","device":"pc","confirmed_test_copy":True,
+        "confirmed_device_mode":True,"scenario":"Verify walking triggers a test marker", "max_actions":1,
+        "select":{"tool":methods[0],"arguments":{"id":"Disposable fixture"}},
+        "start":{"tool":methods[1],"arguments":{"mode":"start"}},
+        "stop":{"tool":methods[1],"arguments":{"mode":"stop"}},
+        "capture":{"tool":methods[2],"arguments":{}},
+        "console":{"tool":methods[3],"arguments":{}},
+        "actions":{"walk":{"tool":methods[4],"arguments":{"key":"W"}}},
+        "regression":{"sequence":["walk"],"expect_console":["Fixture movement ready"]},
+    }),encoding="utf-8")
+    def local(path, body):
+        assert "/vision" not in path
+        return req(f"/v1/{path}", body)
+    with patch.object(agent_playtest, "local", side_effect=local), patch.dict(os.environ, {"NEXUS_DATA": str(folder)}):
+        run = agent_playtest.run(config, profile, "pc")
+    assert len(run["tasks"]) == 1 and run["server"] == "StudioCompatibleFixture"
+    task_id = run["tasks"][0]
+    task = req(f"/v1/tasks/{task_id}")
+    assert task["status"] == "awaiting_approval" and "Studio console regression" in task["prompt"]
+    report = json.loads(task["result"])
+    assert report["expected_console"] == {"Fixture movement ready": True}
+    assert (folder / "playtests" / str(task_id) / "01.json").is_file()
+    print("Scripted regression exercised a real backend and stdio transport with a Studio fixture and zero inference calls")
+
+
 def run_blender(env):
     data = Path(env["NEXUS_DATA"])
     helper = [sys.executable, str(ROOT/"tools"/"desktop_tools.py"), "blender"]
@@ -546,6 +614,7 @@ def main():
                 assert "CLI fixture received" in finished["result"]
                 req("/v1/queue/pause", {"paused": True})
 
+            check_scripted_studio_regression(req, folder)
             checked = req("/v1/providers/check", {"key": KEY, "authorize_configuration": True})
             req("/v1/providers/activate", {"provider": "freellmapi", "model": MODELS[0],
                                          "confirm_free": True, "discovery": checked["discovery"]})

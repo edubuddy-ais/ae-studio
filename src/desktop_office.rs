@@ -210,6 +210,15 @@ impl Studio {
             self.office.pan += response.drag_delta();
         }
         let mut slots = [0usize; 6];
+        let mut landings = [0usize; 6];
+        if self
+            .office
+            .elevator
+            .as_ref()
+            .is_some_and(|owner| !roster.iter().any(|a| a["id"] == *owner))
+        {
+            self.office.elevator = None;
+        }
         let mut totals = [0usize; 6];
         for a in roster {
             totals[desk(&txt(a, "id")).1] += 1;
@@ -261,10 +270,18 @@ impl Studio {
                     goal
                 }
             } else if pos.y != goal.y {
-                let landing = egui::pos2(LANDING_X, pos.y);
+                let floor_here = FEET.iter().position(|height| *height == pos.y);
+                let queue_slot = floor_here.map_or(0, |floor_index| {
+                    let slot = landings[floor_index];
+                    landings[floor_index] += 1;
+                    slot
+                });
+                // Reserve a separate landing spot for each employee on this
+                // floor. Only the first can enter the shared lift.
+                let landing = egui::pos2(LANDING_X - 32. * queue_slot as f32, pos.y);
                 if pos.distance(landing) > 0.1 {
                     landing
-                } else if self.office.elevator.is_none() {
+                } else if queue_slot == 0 && self.office.elevator.is_none() {
                     self.office.elevator = Some(id.clone());
                     egui::pos2(ELEVATOR_X, pos.y)
                 } else {
@@ -314,7 +331,12 @@ impl Studio {
             } else if working && status == Some("external_running") {
                 work_pose
             } else if working {
-                10
+                match task.and_then(|t| t["prompt"].as_str()) {
+                    Some(prompt) if id == "claude" && prompt.contains("AE_BLENDER_RECIPE") => 13,
+                    Some(prompt) if id == "artist" && prompt.contains("procedural icon art") => 12,
+                    _ if id == "researcher" => 11,
+                    _ => 10,
+                }
             } else if recent_finish {
                 18
             } else if live && status == Some("failed") {

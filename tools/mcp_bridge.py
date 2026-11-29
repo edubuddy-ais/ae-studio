@@ -17,6 +17,28 @@ def expand_path(value, environment):
     return ENV_REFERENCE.sub(substitute, value)
 
 PLAY_TOOLS = {'list_roblox_studios','get_studio_state','start_stop_play','get_console_output','screen_capture','character_navigation','user_keyboard_input','user_mouse_input','inspect_instance','search_game_tree','script_read'}
+def validate_call_arguments(schema, args, tool):
+    """Check required fields, declared argument types and enum values before a call."""
+    if not isinstance(schema, dict) or schema.get('type') != 'object' or not isinstance(args, dict):
+        raise ValueError(f'{tool} must expose an object input schema')
+    props = schema.get('properties', {})
+    if any(field not in args for field in schema.get('required', [])):
+        raise ValueError(f'{tool} is missing an argument required by Studio')
+    value_types = {
+        'boolean': (bool,), 'integer': (int,), 'number': (int, float),
+        'string': (str,), 'object': (dict,), 'array': (list,), 'null': (type(None),),
+    }
+    for field, value in args.items():
+        if field not in props and schema.get('additionalProperties') is not True:
+            raise ValueError(f'{tool} has an argument absent from the Studio schema: {field}')
+        prop = props.get(field, {})
+        accepted = prop.get('type')
+        types = accepted if isinstance(accepted, list) else [accepted]
+        if accepted is not None and not any(type(value) in value_types.get(kind, ()) for kind in types):
+            raise ValueError(f'{tool} argument type changed: {field}')
+        if 'enum' in prop and value not in prop['enum']:
+            raise ValueError(f'{tool} argument is outside the supported values: {field}')
+
 class Client:
     def __init__(self, spec, initialize_timeout=90):
         self.initialize_timeout = initialize_timeout

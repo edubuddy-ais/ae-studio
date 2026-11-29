@@ -92,12 +92,17 @@ mod tests {
 
     #[test]
     fn windows_checkout_preserves_handbook_content_and_revision() {
-        let windows = HANDBOOKS.replace('\n', "\r\n");
+        // A Windows checkout may already contain CRLF. Build both fixtures
+        // from the same LF baseline so conversion never introduces CRCRLF.
+        let unix = HANDBOOKS.replace("\r\n", "\n");
+        let windows = unix.replace('\n', "\r\n");
         for (agent, _, _) in AGENTS {
-            assert_eq!(
-                embedded_entry(&windows, agent).unwrap(),
-                lookup(agent).unwrap().text
-            );
+            let handbook = lookup(agent).unwrap();
+            for markdown in [&unix, &windows] {
+                let entry = embedded_entry(markdown, agent).unwrap();
+                assert_eq!(entry, handbook.text, "handbook body for {agent}");
+                assert_eq!(hash(&entry), handbook.revision, "revision for {agent}");
+            }
         }
     }
 

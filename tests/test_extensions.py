@@ -46,6 +46,47 @@ class Tests(unittest.TestCase):
    with self.assertRaisesRegex(RuntimeError,'did not reach review'):
     a.one(fake,profile(),'8-10','pc')
   self.assertEqual(fake.calls[-1],('start_stop_play',{'mode':'stop'}))
+ def test_scripted_regression_uses_fresh_console_and_no_model(self):
+  p=profile()
+  p['confirmed_send_screenshots']=False
+  p['regression']={'sequence':['walk'],'expect_console':['READY'],'reject_console':['ERROR']}
+  a.validate_profile(p,'pc')
+  for logs,success in [
+   (['READY','READY','READY\nREADY'],True),
+   (['READY','READY','READY'],False),
+   (['READY','READY','READY\nREADY\nERROR'],False),
+  ]:
+   with self.subTest(logs=logs),tempfile.TemporaryDirectory() as td,patch.dict(os.environ,{'NEXUS_DATA':td}):
+    fake=Fake()
+    observed=iter(logs)
+    original=fake.call
+    def tool(name,args):
+     result=original(name,args)
+     if name=='get_console_output':result={'content':[{'type':'text','text':next(observed)}]}
+     return result
+    calls=[]
+    def api(path,body):
+     calls.append((path,body))
+     self.assertNotIn('/vision',path)
+     return {'id':19,'context':''} if path.endswith('/begin') else {'status':'awaiting_approval'}
+    with patch.object(fake,'call',side_effect=tool),patch.object(a,'local',api),patch.object(a,'choose',side_effect=AssertionError('Must run without inference')):
+     if success:
+      self.assertEqual(a.one(fake,p,'18-plus','pc'),19)
+     else:
+      with self.assertRaisesRegex(RuntimeError,'Console assertions failed'):
+       a.one(fake,p,'18-plus','pc')
+    self.assertIs(calls[0][1]['deterministic'],True)
+    self.assertIs(calls[-1][1]['success'],success)
+    self.assertEqual(json.loads(calls[-1][1]['report'])['mode'],'studio_console_regression')
+    self.assertEqual(fake.calls[-1],('start_stop_play',{'mode':'stop'}))
+    self.assertTrue((pathlib.Path(td)/'playtests/19/01.json').is_file())
+ def test_studio_profile_revalidates_discovered_schema(self):
+  with self.assertRaisesRegex(ValueError,'required'):
+   a.validate_call_arguments({'type':'object','required':['studio_id']},{},'set_active_studio')
+  schema={'type':'object','properties':{'mode':{'type':'string','enum':['start','stop']}}}
+  a.validate_call_arguments(schema,{'mode':'start'},'start_stop_play')
+  with self.assertRaisesRegex(ValueError,'supported values'):
+   a.validate_call_arguments(schema,{'mode':'reset'},'start_stop_play')
  def test_upload_preflight(self):
   with tempfile.TemporaryDirectory() as td:
    p=pathlib.Path(td)/'file.fbx';p.write_bytes(b'fixture');s={'file':str(p),'type':'Model','creator_type':'userId','creator_id':'1','name':'Fixture','sha256':hashlib.sha256(b'fixture').hexdigest(),'confirm_permanent_upload':True,'confirm_rights_and_permissions':True}

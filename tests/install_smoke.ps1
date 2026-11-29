@@ -5,7 +5,11 @@ $program = Join-Path $root 'Program Files'
 $env:AE_LAUNCHER_DATA = Join-Path $root 'User Data'
 $setup = (Resolve-Path $Installer).Path
 function Run-Checked([string]$file,[string]$arguments) {
-    $process = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+    $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+    if (-not $process.WaitForExit(120000)) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        throw "$file timed out after 120 seconds"
+    }
     if ($process.ExitCode -ne 0) { throw "$file exited with code $($process.ExitCode)" }
 }
 try {
@@ -16,11 +20,13 @@ try {
     Run-Checked $app '--mock --check'
     Run-Checked $app '--check'
     $python = Join-Path $program 'runtime\python.exe'
-    & $python -I -c 'import json, ssl, sqlite3, subprocess; print(ssl.OPENSSL_VERSION)'
-    if ($LASTEXITCODE -ne 0) { throw 'Bundled Python runtime check failed' }
+    Run-Checked $python '-I -c "import json, ssl, sqlite3, subprocess; print(ssl.OPENSSL_VERSION)"'
+    $note = Join-Path $env:AE_LAUNCHER_DATA 'Workspace\Vault\installer-verification.md'
+    Set-Content -LiteralPath $note -Value 'Preserve workspace data on uninstall.'
     Run-Checked (Join-Path $program 'Uninstall.exe') '/S'
     for ($attempt=0; $attempt -lt 50 -and (Test-Path $app); $attempt++) { Start-Sleep -Milliseconds 100 }
-    if ((Test-Path $app) -or -not (Test-Path (Join-Path $env:AE_LAUNCHER_DATA 'Workspace\Vault'))) {
+    if ((Test-Path $app) -or -not (Test-Path -LiteralPath $note) -or
+        (Get-Content -LiteralPath $note -Raw).Trim() -ne 'Preserve workspace data on uninstall.') {
         throw 'Uninstall did not remove the app or preserve the vault'
     }
 } finally {

@@ -967,8 +967,22 @@ impl Studio {
                 let status = txt(report, "status");
                 let agent = txt(report, "agent");
                 ui.separator();
-                ui.collapsing(format!("{}  ·  {}", agent_label(&agent), status_label(&status)), |ui| {
+                let label=if report["prompt"].as_str().is_some_and(|p|p.starts_with(&format!("Owner-authorized {device} Studio console regression:"))){
+                    "Scripted Studio regression"
+                } else {agent_label(&agent)};
+                ui.collapsing(format!("{}  ·  {}",label,status_label(&status)), |ui| {
                     let result = txt(report, "result");
+                    if let Some(data) = parse_value(&result).filter(|data| data["mode"]=="studio_console_regression") {
+                        for (key, should_appear) in [("expected_console",true),("rejected_console",false)] {
+                            if let Some(markers) = data[key].as_object() {
+                                for (marker, observed) in markers {
+                                    let passed=observed.as_bool()==Some(should_appear);
+                                    skin::status(ui,if passed {skin::GREEN} else {skin::RED},
+                                        &format!("{} · {marker}",if passed {"Passed"} else {"Failed"}));
+                                }
+                            }
+                        }
+                    }
                     result_text(ui, &result);
                     if parse_value(&result).is_some_and(|v| v["evidence_dir"].is_string())
                         && skin::button(ui, Icon::Image, "View captured frame", false).clicked() {
@@ -1006,7 +1020,7 @@ impl Studio {
                     "Mobile testing session"
                 },
             );
-            ui.label(skin::subtle("Choose a disposable Studio place and an approved session profile. The three reviewers run sequentially."));
+            ui.label(skin::subtle("Choose a disposable Studio place and an approved profile for a scripted regression or an AI review."));
             input(
                 ui,
                 &mut self.tool_file,
@@ -1027,7 +1041,7 @@ impl Studio {
             });
             if ui
                 .add_enabled_ui(!self.tool_busy, |ui| {
-                    skin::button(ui, Icon::Play, "Run 3 reviewers", true)
+                    skin::button(ui, Icon::Play, "Run test profile", true)
                 })
                 .inner
                 .clicked()
