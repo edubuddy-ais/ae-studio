@@ -1,5 +1,6 @@
 mod academy;
 mod checkpoints;
+mod regression;
 mod company_chat;
 mod chat_limits;
 mod company_model;

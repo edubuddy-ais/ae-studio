@@ -1196,6 +1196,9 @@ impl Studio {
                         Some("handoff") => "Obsidian handoff saved",
                         Some("luau_check") => "Luau syntax check",
                         Some("delivery_syntax") => "Delivery syntax check",
+                        Some("delivery_regression" | "applied_regression") => {
+                            "Standalone Luau regression"
+                        }
                         Some("delivery_stage_blocked") => "Automatic staging blocked",
                         _ => continue,
                     };
@@ -1204,7 +1207,15 @@ impl Studio {
                         event["task"],
                         txt(event, "created")
                     ));
-                    if event["kind"] == "luau_check" || event["kind"] == "delivery_syntax" {
+                    if matches!(
+                        event["kind"].as_str(),
+                        Some(
+                            "luau_check"
+                                | "delivery_syntax"
+                                | "delivery_regression"
+                                | "applied_regression"
+                        )
+                    ) {
                         if let Ok(receipt) = serde_json::from_str::<Value>(&txt(event, "detail")) {
                             ui.label(format!(
                                 "{} · {}",

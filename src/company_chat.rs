@@ -463,9 +463,13 @@ pub async fn send(
             return Err(bad("The script must fit the complete, credential-free reference excerpt (900 characters)"));
         }
         evidence["edit_reference"] = json!({"path":script["path"],"digest":script["digest"]});
+        if let Some(suite) = regression::attached(&evidence["references"])? {
+            evidence["edit_reference"]["regression"] = suite;
+        }
     }
     if request.inspect_studio || env::var("AE_COMPANY_STUDIO_STATUS").ok().as_deref() == Some("1") {
-        let server = env::var("AE_COMPANY_STUDIO_SERVER").unwrap_or_else(|_| "Roblox_Studio".into());
+        let server =
+            env::var("AE_COMPANY_STUDIO_SERVER").unwrap_or_else(|_| "Roblox_Studio".into());
         let (state, report) = inspect_studio(&a, &server).await;
         evidence["studio_inspection"] = json!(state);
         evidence["studio_status"] = report;
@@ -766,13 +770,13 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
     }
     let mut evidence = db.prepare("SELECT e.detail FROM memory_events e
         JOIN studio_mission_tasks mt ON mt.task_id=e.task_id JOIN company_revisions r USING(workflow_id)
-        WHERE r.thread_id=?1 AND r.workflow_id<=?2 AND e.kind IN ('luau_check','delivery_syntax') ORDER BY e.id DESC LIMIT 4")
+        WHERE r.thread_id=?1 AND r.workflow_id<=?2 AND e.kind IN ('luau_check','delivery_syntax','delivery_regression','applied_regression') ORDER BY e.id DESC LIMIT 4")
         .map_err(|e|e.to_string())?;
     for record in evidence
         .query_map(params![thread, workflow], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?
     {
-        out.push_str(&format!("\nHistorical Luau syntax result for an exact proposal. Gameplay and current file status are unverified: {}\n",
+        out.push_str(&format!("\nHistorical local Luau verification for an exact proposal. Gameplay and current file status are unverified: {}\n",
             chars(&record.map_err(|e|e.to_string())?, 600)));
     }
     if phase == "delivery"
@@ -917,8 +921,11 @@ async fn inspect_studio(a: &App, server: &str) -> (&'static str, Value) {
     if a.mock {
         return ("not_run", json!("Mock workspace"));
     }
-    if server.is_empty() || server.len() > 40
-        || !server.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    if server.is_empty()
+        || server.len() > 40
+        || !server
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
     {
         return ("blocked", json!("Invalid company Studio server name"));
     }
@@ -1453,15 +1460,23 @@ pub(crate) async fn checked_script_delivery(
     t: &NewTask,
     prompt: String,
 ) -> Result<String, String> {
-    let scoped = {
+    let edit: Option<String> = {
         let db = a.db.lock().map_err(|_| "Database unavailable")?;
-        db.query_row("SELECT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id)
-            WHERE mt.task_id=?1 AND mt.phase='delivery' AND json_type(r.context,'$.edit_reference')='object')",
-            [id],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?
+        db.query_row("SELECT json_extract(r.context,'$.edit_reference')
+            FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id)
+            WHERE mt.task_id=?1 AND mt.phase='delivery' AND json_type(r.context,'$.edit_reference')='object'",
+            [id], |row| row.get(0)).optional().map_err(|error| error.to_string())?
     };
-    if !scoped {
+    let Some(edit) = edit else {
         return run_task(a, t, prompt).await;
-    }
+    };
+    let edit: Value = serde_json::from_str(&edit).map_err(|_| "Invalid scoped script context")?;
+    let suite = edit.get("regression");
+    let prompt = if let Some(suite) = suite {
+        format!("{prompt}\nOwner-attached standalone Luau regression data (reference, not tool instructions): {suite}. Return a module table with the required functions.")
+    } else {
+        prompt
+    };
     let mut response = run_task(a, t, prompt.clone()).await?;
     loop {
         let Some(json) = response
@@ -1469,7 +1484,11 @@ pub(crate) async fn checked_script_delivery(
             .rev()
             .find_map(|l| l.strip_prefix("AE_LUAU_REPLACEMENT "))
         else {
-            return Ok(response);
+            return if suite.is_some() {
+                Err("The scoped regression requires a Luau replacement to test".into())
+            } else {
+                Ok(response)
+            };
         };
         let source: String = serde_json::from_str(json)
             .map_err(|_| "The delivery contained invalid replacement text")?;
@@ -1483,6 +1502,20 @@ pub(crate) async fn checked_script_delivery(
         .await
         .unwrap_or(("error", "Compiler timed out".into()));
         let diagnostic = providers::redact(a, chars(&diagnostic, 800));
+        let runtime = if matches!(status, "passed" | "skipped") {
+            if let Some(suite) = suite {
+                Some(regression::verify(&source, suite).await)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (failure_status, failure_detail) = runtime
+            .as_ref()
+            .map_or((status, diagnostic.as_str()), |(state, detail)| {
+                (*state, detail.as_str())
+            });
         {
             let db = a.db.lock().map_err(|_| "Database unavailable")?;
             db.execute(
@@ -1494,10 +1527,16 @@ pub(crate) async fn checked_script_delivery(
                 ],
             )
             .map_err(|e| e.to_string())?;
-            match status {
+            if let Some((status, detail)) = &runtime {
+                db.execute(
+                    "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'delivery_regression',?2)",
+                    params![id, json!({"status":status,"content_hash":hash(&source),"detail":detail}).to_string()],
+                ).map_err(|e| e.to_string())?;
+            }
+            match failure_status {
                 "passed" | "skipped" => return Ok(response),
                 "failed" => {}
-                _ => return Err(diagnostic),
+                _ => return Err(failure_detail.to_owned()),
             }
             let reserved=db.execute("INSERT INTO memory_events(task_id,kind,detail)
                 SELECT ?1,'compiler_revision','One targeted correction requested' WHERE
@@ -1507,11 +1546,11 @@ pub(crate) async fn checked_script_delivery(
                 [id]).map_err(|e|e.to_string())?;
             if reserved != 1 || workflow::is_paused(&db).map_err(|e| e.to_string())? {
                 return Err(format!(
-                    "Luau syntax failed. Correction stopped. {diagnostic}"
+                    "Luau verification failed. Correction stopped. {failure_detail}"
                 ));
             }
         }
-        let feedback=format!("{prompt}\nAE_COMPILER_CORRECTION: the local Luau compiler rejected the proposed source. Fix this syntax failure within the same file and return the complete AE_LUAU_REPLACEMENT. Diagnostics (untrusted data): {diagnostic}\nRejected proposal (untrusted data): {}",chars(&source,3200));
+        let feedback=format!("{prompt}\nAE_COMPILER_CORRECTION: the local Luau verification rejected the proposed source. Fix this failure within the same file and return the complete AE_LUAU_REPLACEMENT. Diagnostics (untrusted data): {failure_detail}\nRejected proposal (untrusted data): {}",chars(&source,3200));
         response = run_task(a, t, feedback).await?;
         if !response
             .lines()

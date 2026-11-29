@@ -205,6 +205,25 @@ pub async fn apply(
     } else {
         None
     };
+    let suite = if company && !a.mock && is_luau {
+        let db = a.db.lock().map_err(internal)?;
+        let spec: Option<String> = db.query_row(
+            "SELECT json_extract(r.context,'$.edit_reference.regression')
+             FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id)
+             WHERE mt.task_id=?1 AND json_extract(r.context,'$.edit_reference.path')=?2",
+            params![task,name], |row| row.get(0),
+        ).optional().map_err(internal)?.flatten();
+        spec.map(|raw| serde_json::from_str::<Value>(&raw)).transpose().map_err(internal)?
+    } else {
+        None
+    };
+    let runtime = if let Some(suite) = suite.filter(|_| {
+        check.as_ref().is_none_or(|(status, _)| matches!(*status, "passed" | "skipped"))
+    }) {
+        Some(regression::verify(&text, &suite).await)
+    } else {
+        None
+    };
     let db = a.db.lock().map_err(internal)?;
     require_idle(&db)?;
     let pending: bool = db
@@ -247,6 +266,15 @@ pub async fn apply(
         .map_err(internal)?;
         if matches!(status, "failed" | "error") {
             return Err(bad(format!("Luau syntax check {status}: {detail}")));
+        }
+    }
+    if let Some((status, detail)) = runtime {
+        db.execute(
+            "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'applied_regression',?2)",
+            params![task, json!({"proposal":id,"content_hash":hash(&text),"status":status,"detail":detail}).to_string()],
+        ).map_err(internal)?;
+        if status != "passed" {
+            return Err(bad(format!("Standalone Luau regression {status}: {detail}")));
         }
     }
     let path = target(&a, &name)?;
@@ -473,8 +501,14 @@ pub(crate) fn stage_checked_delivery(a: &App, db: &Connection, workflow: i64) ->
         Err(error) => return Err(error),
     };
     let checked: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM memory_events WHERE task_id=?1 AND kind='delivery_syntax'
-         AND json_extract(detail,'$.content_hash')=?2 AND json_extract(detail,'$.status')='passed')",
+        "SELECT EXISTS(
+            SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id)
+            JOIN memory_events e ON e.task_id=mt.task_id
+            WHERE mt.task_id=?1
+              AND e.kind=CASE WHEN json_type(r.context,'$.edit_reference.regression')='object'
+                              THEN 'delivery_regression' ELSE 'delivery_syntax' END
+              AND json_extract(e.detail,'$.content_hash')=?2 AND json_extract(e.detail,'$.status')='passed'
+         )",
         params![task, hash(&proposal.content)], |row| row.get(0),
     ).map_err(internal)?;
     if !checked {
