@@ -1,6 +1,7 @@
 mod academy;
 mod checkpoints;
 mod company_chat;
+mod chat_limits;
 mod company_model;
 mod ai_gateway;
 mod assets;
@@ -519,6 +520,7 @@ async fn free_text_configured(
         ),
         None => free_config()?,
     };
+    check_task_context(prompt, Some(&model))?;
     budget(a, "freellmapi")?;
     // Do not use OS proxy settings for the local credential-bearing request.
     let client = reqwest::Client::builder()
@@ -581,6 +583,7 @@ async fn groq_review(
             env::var("NEXUS_GROQ_MODEL").unwrap_or_else(|_| "openai/gpt-oss-120b".into()),
         ),
     };
+    check_task_context(prompt, Some(&model))?;
     budget(a, "groq")?;
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -637,10 +640,26 @@ async fn specialist_text(a: &App, prompt: &str, setting: &str) -> Result<String,
     }
 }
 
+fn check_task_context(prompt: &str, model: Option<&str>) -> Result<(), String> {
+    // Byte length is a conservative estimate for unknown model tokenizers.
+    // The reserve leaves room for provider framing and model output.
+    let window = model.and_then(|name| {
+        let configured = env::var("AE_MODEL_CONTEXT_WINDOWS").ok()?;
+        serde_json::from_str::<Value>(&configured).ok()?.get(name)?.as_u64()
+            .and_then(|tokens| usize::try_from(tokens).ok())
+    }).or_else(|| env::var("AE_MODEL_CONTEXT_TOKENS").ok()
+        .and_then(|value| value.parse::<usize>().ok())).unwrap_or(65_536);
+    if prompt.len() > window.saturating_sub((window / 4).min(8192)) {
+        return Err("The selected model's context budget cannot fit this task, its history and knowledge. Use a larger context model or a smaller set of requirements. The full instruction is saved.".into());
+    }
+    Ok(())
+}
+
 async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String> {
     if a.mock {
         return Ok(format!("MOCK ONLY: {} received task. No model called, no playtest performed, no files changed.",t.agent));
     }
+    check_task_context(&prompt, None)?;
     if t.agent == "researcher" {
         return research::run(a, &t.prompt).await;
     }
@@ -658,7 +677,7 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
         return specialist_text(a, &prompt, "AE_VFX_DESIGNER_ROUTE").await;
     }
     if light_worker(&t.agent) {
-        if t.prompt.len() > 8000 { return Err("Light worker task exceeds 8000 bytes; delegate to a lead".into()); }
+        if t.prompt.len() > 8000 && !t.prompt.starts_with("Extract every requirement, constraint and dependency in section ") { return Err("Light worker task exceeds 8000 bytes; delegate to a lead".into()); }
         return reviewer_text(a, &prompt, 768, "freellmapi").await;
     }
     let route = profiles::assignment(a, &t.agent)?.lead;
@@ -677,6 +696,7 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
         if !valid_gemini_model(&model) {
             return Err("Invalid Gemini model ID".into());
         }
+        check_task_context(&prompt, Some(&model))?;
         budget(a, "gemini")?;
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
@@ -706,6 +726,7 @@ async fn native_text(a:&App,route:&str,prompt:String)->Result<String,String>{
         return Err("Sign in and enable this CLI in Settings".into());
     }
     let lead = usage_policy::lead(a, &route)?;
+    check_task_context(&prompt, Some(&lead.model))?;
     budget(a, &route)?;
     let mut c = if route == "claude" {
         let mut c = Command::new(providers::cli_path("claude")?);
@@ -816,6 +837,17 @@ async fn worker(a: App, workers: usize) {
                     Ok(Err(e)) => Err(e),
                     Err(_) => Err("Context generation failed".into()),
                 };
+            let section = a.db.lock().ok().is_some_and(|db| {
+                db.query_row("SELECT EXISTS(SELECT 1 FROM studio_mission_concepts WHERE task_id=?1 AND label='Instruction section')",
+                    [id], |row| row.get::<_, bool>(0)).unwrap_or(false)
+            });
+            let res = res.and_then(|text| {
+                if section && (text.len() > 1600 || text.lines().any(|line| line.trim() == "AE_SECTION_OVERFLOW")) {
+                    Err("Section could not report all requirements within its handoff budget. The original text is saved. Retry or submit a narrower section.".into())
+                } else {
+                    Ok(text)
+                }
+            });
             let (status, text) = match res {
                 Ok(s) => (
                     if tester(&t.agent) {
@@ -966,7 +998,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/projects/next",post(extension::select_workspace))
         .route("/v1/library/generated",get(generated_assets::list))
         .route("/v1/library/generated/{id}/export",post(generated_assets::export))
-        .route("/v1/company/chat", get(company_chat::list).post(company_chat::send))
+        .route("/v1/company/chat", get(company_chat::list).post(company_chat::send)
+            .layer(axum::extract::DefaultBodyLimit::max(chat_limits::MAX_CHAT_CHARS * 12 + 16 * 1024)))
         .route("/v1/company/chat/{id}", get(company_chat::status))
         .route("/v1/company/chat/{id}/control", post(company_chat::control))
         .route("/v1/agents/{id}/mascot", post(profiles::mascot))

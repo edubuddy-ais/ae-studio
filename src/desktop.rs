@@ -2,6 +2,7 @@
 #[path = "desktop_office.rs"]
 mod office;
 mod desktop_gallery;
+mod chat_limits;
 #[path = "desktop_home.rs"]
 mod home;
 #[path = "desktop_company.rs"]
@@ -279,7 +280,7 @@ impl Studio {
             plan_source: String::new(),
             workflow_tab: 0,
             company: company_ui::CompanyPanel::default(),
-            chat: chat_ui::CompanyChat::default(),
+            chat: chat_ui::CompanyChat::load(),
             collaboration: collaboration_ui::Collaboration::default(),
             checkpoints: checkpoint_ui::CheckpointPanel::default(),
             brain_tab: 0,
@@ -759,8 +760,13 @@ fn draw_mesh(p: &egui::Painter, r: Rect, mesh: &[Tri], yaw: f32) {
     }
 }
 impl eframe::App for Studio {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.chat.save_draft(true);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.collect();
+        self.chat.save_draft(false);
         self.gallery.collect(ctx);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if self.tool_busy && ctx.input(|i| i.viewport().close_requested()) {

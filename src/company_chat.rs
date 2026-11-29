@@ -88,13 +88,30 @@ fn route(
     let icon = ["gamepass icon", "game pass icon"]
         .iter()
         .any(|p| text.contains(p));
-    let fix = text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
-        matches!(word, "fix" | "fixes" | "fixing" | "broken" | "debug" | "debugging" | "regression" | "regressions")
-    });
-    let coordinated_combat = combat && !fix
-        && ["animation", "rig", "model"].iter().any(|term| text.contains(term))
+    let fix = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            matches!(
+                word,
+                "fix"
+                    | "fixes"
+                    | "fixing"
+                    | "broken"
+                    | "debug"
+                    | "debugging"
+                    | "regression"
+                    | "regressions"
+            )
+        });
+    let coordinated_combat = combat
+        && !fix
+        && ["animation", "rig", "model"]
+            .iter()
+            .any(|term| text.contains(term))
         && ["vfx", "effects"].iter().any(|term| text.contains(term))
-        && ["sfx", "sound", "audio"].iter().any(|term| text.contains(term));
+        && ["sfx", "sound", "audio"]
+            .iter()
+            .any(|term| text.contains(term));
     let difficulty = if visual && combat || map || coordinated_combat {
         "complex"
     } else if icon {
@@ -146,7 +163,12 @@ fn route(
         ]);
     }
     if coordinated_combat {
-        owners.extend(["technical-artist", "security-engineer", "performance-engineer", "qa-engineer"]);
+        owners.extend([
+            "technical-artist",
+            "security-engineer",
+            "performance-engineer",
+            "qa-engineer",
+        ]);
     }
     if map {
         owners.extend([
@@ -347,18 +369,41 @@ fn cancel_mission(db: &Connection, workflow: i64, state: &str) -> ResultApi<()> 
     Ok(())
 }
 
+fn split_instruction(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let limit = text.floor_char_boundary(text.len().min(8_000));
+        let cut = if limit < text.len() {
+            text[..limit]
+                .rfind('\n')
+                .filter(|index| *index >= 6_500)
+                .map_or(limit, |index| index + 1)
+        } else {
+            limit
+        };
+        let (part, rest) = text.split_at(cut);
+        text = rest;
+        Some(part)
+    })
+}
+
 pub async fn send(
     State(a): State<App>,
     h: HeaderMap,
     Json(request): Json<Message>,
 ) -> ResultApi<(StatusCode, Json<Value>)> {
     auth(&a, &h)?;
-    let instruction = providers::redact(&a, request.instruction.trim().to_owned());
-    if instruction.is_empty() || instruction.len() > 1400 || request.references.len() > 4 {
+    if request.instruction.trim().is_empty()
+        || request.instruction.chars().count() > chat_limits::MAX_CHAT_CHARS
+        || request.references.len() > 4
+    {
         return Err(bad(
-            "Provide an instruction of up to 1400 bytes and up to four project reference paths",
+            "Provide an instruction of up to 20,000 characters and up to four project reference paths",
         ));
     }
+    let instruction = providers::redact(&a, request.instruction);
     let prior = if let Some(thread) = request.thread {
         let db = a.db.lock().map_err(internal)?;
         let (revision, workflow, _) = active(&db, thread)?;
@@ -425,7 +470,7 @@ pub async fn send(
         evidence["studio_status"] = report;
     }
     let mut mission = route(
-        brief,
+        brief.clone(),
         title.clone(),
         request.mode,
         request.research_query,
@@ -441,8 +486,33 @@ pub async fn send(
             mission.departments.push("codex".into());
         }
     }
-    evidence["director"] =
-        run_director(&a, request.mode, &instruction, &evidence, &mut mission).await;
+    if brief.len() > 2400 {
+        let fallback = mission
+            .departments
+            .iter()
+            .find(|id| id.as_str() != "researcher")
+            .cloned()
+            .unwrap_or_else(|| "codex".into());
+        mission.prompt_parts = split_instruction(&brief)
+            .map(|part| {
+                let owner = if matches!(request.mode, Mode::Solo | Mode::Economy) {
+                    fallback.clone()
+                } else {
+                    route(part.to_owned(), String::new(), Mode::Solo, None, &evidence)
+                        .ok()
+                        .and_then(|plan| plan.departments.into_iter().next())
+                        .unwrap_or_else(|| fallback.clone())
+                };
+                (owner, part.to_owned())
+            })
+            .collect();
+        evidence["instruction_sections"] = json!(mission.prompt_parts.len());
+        mission.brief = format!("Coordinate all numbered sections of this CEO request. Use every section handoff and flag ambiguities. Request title: {title}");
+        evidence["director"] = json!({"status":"local_routing","detail":"The full instruction was divided into numbered sections for bounded model requests"});
+    } else {
+        evidence["director"] =
+            run_director(&a, request.mode, &instruction, &evidence, &mut mission).await;
+    }
     let (work, fingerprint) = missions::prepare(&a, &mut mission)?;
     evidence["analyze_images"] = json!(request.analyze_images);
     if request.analyze_images
@@ -540,15 +610,23 @@ pub async fn status(
         "instruction":r.get::<_,String>(2)?,"created":r.get::<_,String>(3)?,"state":r.get::<_,String>(4)?})))
         .map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
     let rows = missions::rows(&db, workflow)?;
-    let mut changes = db.prepare(
-        "SELECT p.id,p.task_id,p.path,p.state,p.applied_hash FROM proposals p
+    let mut changes = db
+        .prepare(
+            "SELECT p.id,p.task_id,p.path,p.state,p.applied_hash FROM proposals p
          JOIN studio_mission_tasks t ON t.task_id=p.task_id WHERE t.workflow_id=?1
          ORDER BY p.id DESC LIMIT 24",
-    ).map_err(internal)?;
-    let changes = changes.query_map([workflow], |r| Ok(json!({
-        "id":r.get::<_,i64>(0)?,"task":r.get::<_,i64>(1)?,"path":r.get::<_,String>(2)?,
-        "state":r.get::<_,String>(3)?,"recorded_write_hash":r.get::<_,Option<String>>(4)?
-    }))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+        )
+        .map_err(internal)?;
+    let changes = changes
+        .query_map([workflow], |r| {
+            Ok(json!({
+                "id":r.get::<_,i64>(0)?,"task":r.get::<_,i64>(1)?,"path":r.get::<_,String>(2)?,
+                "state":r.get::<_,String>(3)?,"recorded_write_hash":r.get::<_,Option<String>>(4)?
+            }))
+        })
+        .map_err(internal)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(internal)?;
     let mut audit = db.prepare("SELECT e.task_id,e.kind,e.detail,e.created FROM memory_events e
         JOIN studio_mission_tasks t ON t.task_id=e.task_id WHERE t.workflow_id=?1 ORDER BY e.id DESC LIMIT 36")
         .map_err(internal)?;
@@ -1166,6 +1244,9 @@ async fn run_director(
         Ok(v) => v,
         Err(reason) => return json!({"status":"local_routing","detail":reason}),
     };
+    if let Err(error) = check_task_context(&prompt, None) {
+        return json!({"status":"local_routing","detail":error});
+    }
     let timeout = if account.is_some() { 65 } else { 8 };
     match tokio::time::timeout(Duration::from_secs(timeout), async {
         match account {
@@ -1184,9 +1265,17 @@ async fn run_director(
                         || orders.iter().any(|o| o.agent == "codex")
                 })
                 .filter(|orders| {
-                    !mission.coordinated_combat || [
-                        "game-designer", "claude", "vfx-designer", "sfx-designer", "codex", "qa-engineer"
-                    ].iter().all(|role| orders.iter().any(|order| order.agent == *role))
+                    !mission.coordinated_combat
+                        || [
+                            "game-designer",
+                            "claude",
+                            "vfx-designer",
+                            "sfx-designer",
+                            "codex",
+                            "qa-engineer",
+                        ]
+                        .iter()
+                        .all(|role| orders.iter().any(|order| order.agent == *role))
                 })
             {
                 mission.departments = orders.iter().map(|order| order.agent.clone()).collect();

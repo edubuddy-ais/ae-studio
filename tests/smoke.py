@@ -179,6 +179,29 @@ with tempfile.TemporaryDirectory() as td:
         code, other = req(chat,{'instruction':'Create a gamepass icon','mode':'solo'})
         assert code==202 and len(other['tasks'])==1
         assert req(f"{chat}/{other['thread']}")[1]['tasks'][0]['agent']=='artist'
+        long_threads = []
+        marker = "\n\n--- CEO instruction section ---\n"
+        for length, filler in [(10_000, "x"), (20_000, "🌙")]:
+            prefix = "Create a gamepass icon.\n"
+            suffix = "\nFinal requirement: keep the outline readable. "
+            if length == 10_000:
+                prefix += "x" * (7999 - len(prefix)) + "\nDesign synchronized sound effects. "
+            instruction = prefix + filler * (length - len(prefix) - len(suffix)) + suffix
+            assert len(instruction) == length
+            code, long_chat = req(chat, {"instruction":instruction, "mode":"team" if length == 10_000 else "solo"})
+            assert code == 202, (code, long_chat)
+            long_path = f"{chat}/{long_chat['thread']}"
+            result = req(long_path)[1]
+            assert result["messages"][0]["instruction"] == instruction
+            sections = [task for task in result["tasks"] if task["concept"] == "Instruction section"]
+            assert len(sections) > 1
+            assert "".join(task["prompt"].split(marker, 1)[1] for task in sections) == instruction
+            assert {task["id"] for task in sections} <= set(result["tasks"][-1]["depends_on"])
+            if length == 10_000:
+                assert [task["agent"] for task in sections] == ["artist", "sfx-designer"]
+            assert req(long_path+"/control", {"expected_revision":1, "command":"pause"})[0] == 200
+            long_threads.append((long_path, instruction))
+        assert req(chat, {"instruction":"x" * 20_001})[0] == 400
         correction = {'instruction':'Focus on the mobile combat HUD', 'mode':'economy', 'thread':first['thread']}
         assert req(chat,dict(correction,expected_revision=0))[0]==409
         code, next_revision = req(chat,dict(correction,expected_revision=1))
@@ -209,6 +232,16 @@ with tempfile.TemporaryDirectory() as td:
         assert restored['revision']==2 and restored['paused'] and len(restored['messages'])==2
         assert req(thread+'/control',{'expected_revision':2,'command':'resume'})[0]==200
         assert req(thread+'/control',{'expected_revision':2,'command':'stop'})[0]==200
+        for long_path, instruction in long_threads:
+            restored_long = req(long_path)[1]
+            assert restored_long["messages"][0]["instruction"] == instruction
+            assert restored_long["paused"]
+            assert req(long_path+"/control", {"expected_revision":1, "command":"resume"})[0] == 200
+        for long_path, _ in long_threads:
+            deadline = time.monotonic() + 12
+            while not req(long_path)[1]["plan_ready"]:
+                assert time.monotonic() < deadline, long_path
+                time.sleep(.2)
         assert req(thread)[1]['state']=='cancelled'
         assert req(f"{chat}/{other['thread']}")[1]['state']=='planning'
         subprocess.check_call([binary,'key-revoke','1'],env=env)

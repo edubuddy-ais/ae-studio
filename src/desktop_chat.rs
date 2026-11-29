@@ -7,6 +7,8 @@ use std::path::Path;
 pub(super) struct CompanyChat {
     thread: Option<i64>,
     message: String,
+    draft_due: Option<Instant>,
+    submitted_message: Option<String>,
     mode: usize,
     references: Vec<String>,
     reference_draft: String,
@@ -20,6 +22,49 @@ pub(super) struct CompanyChat {
 }
 
 impl CompanyChat {
+    fn draft_path() -> Option<PathBuf> {
+        std::env::var_os("NEXUS_DATA").map(|root| PathBuf::from(root).join("chat-draft.json"))
+    }
+
+    pub(super) fn load() -> Self {
+        let (message, thread) = Self::draft_path()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            message,
+            thread,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn save_draft(&mut self, force: bool) {
+        if self
+            .draft_due
+            .is_none_or(|due| !force && due > Instant::now())
+        {
+            return;
+        }
+        let Some(path) = Self::draft_path() else {
+            return;
+        };
+        let temp = path.with_extension("tmp");
+        let Ok(bytes) = serde_json::to_vec(&(&self.message, self.thread)) else {
+            return;
+        };
+        if std::fs::write(&temp, bytes)
+            .and_then(|()| std::fs::rename(&temp, &path))
+            .is_ok()
+        {
+            self.draft_due = None;
+        }
+    }
+
+    fn draft_changed(&mut self, ctx: &egui::Context) {
+        self.draft_due = Some(Instant::now() + Duration::from_millis(400));
+        ctx.request_repaint_after(Duration::from_millis(400));
+    }
+
     pub(super) fn has_thread(&self) -> bool {
         self.thread.is_some()
     }
@@ -209,6 +254,28 @@ fn valid_reference(path: &str) -> bool {
         )
 }
 
+fn show_instruction(ui: &mut Ui, text: &str) {
+    if text.len() <= 2400 {
+        ui.label(text);
+        return;
+    }
+    ui.collapsing(
+        format!("Full instruction · {} characters", text.chars().count()),
+        |ui| {
+            let mut rest = text;
+            let mut index = 1;
+            while !rest.is_empty() {
+                let (section, next) = rest.split_at(rest.floor_char_boundary(rest.len().min(8000)));
+                ui.collapsing(format!("Section {index}"), |ui| {
+                    ui.label(section);
+                });
+                index += 1;
+                rest = next;
+            }
+        },
+    );
+}
+
 fn stage_label(value: &str) -> &str {
     match value {
         "department_discussion" => "Department discussion",
@@ -281,7 +348,11 @@ impl Studio {
             return false;
         }
         self.chat.thread = value["thread"].as_i64();
-        self.chat.message.clear();
+        if self.chat.submitted_message.take().as_deref() == Some(self.chat.message.as_str()) {
+            self.chat.message.clear();
+        }
+        self.chat.draft_due = Some(Instant::now());
+        self.chat.save_draft(true);
         self.chat.references.clear();
         self.chat.reference_draft.clear();
         self.chat.reference_error = None;
@@ -338,6 +409,7 @@ impl Studio {
                     });
                     if selected != self.chat.thread {
                         self.chat.thread = selected;
+                        self.chat.draft_changed(ui.ctx());
                         self.chat.image = None;
                         self.cache.remove("company_thread");
                         self.refresh_chat();
@@ -384,13 +456,36 @@ impl Studio {
                         .margin(egui::Margin::ZERO)
                         .frame(false)
                         .desired_width(ui.available_width())
-                        .desired_rows(2)
-                        .char_limit(1400),
+                        .desired_rows(2),
                 )
             })
             .inner;
+        if edit.changed() {
+            self.chat.draft_changed(body.ctx());
+        }
+        let count = self.chat.message.chars().count();
+        if count >= 18_000 {
+            body.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let color = if count > chat_limits::MAX_CHAT_CHARS {
+                    skin::RED
+                } else {
+                    COMPOSER_MUTED
+                };
+                ui.label(
+                    RichText::new(format!("{count} / 20,000 characters"))
+                        .size(11.)
+                        .color(color),
+                );
+            });
+        }
+        if self.chat.message.len() > 2_400 {
+            body.label(skin::subtle(
+                "Long prompts run in sections. A smaller-context model may need shorter tasks.",
+            ));
+        }
         self.composer_references(body);
-        let ready = !self.chat.message.trim().is_empty()
+        let ready = count <= chat_limits::MAX_CHAT_CHARS
+            && !self.chat.message.trim().is_empty()
             && self.pending == 0
             && (self.chat.thread.is_none() || current);
         let mut send = false;
@@ -452,6 +547,7 @@ impl Studio {
         );
 
         if ready && (send || shortcut) {
+            self.chat.submitted_message = Some(self.chat.message.clone());
             let mode = [
                 "auto", "economy", "team", "quality", "creative", "debug", "review",
             ][self.chat.mode];
@@ -472,6 +568,7 @@ impl Studio {
                 ] {
                     if composer_button(ui, icon, label, Some(label), ButtonStyle::Pill, self.animate).clicked() {
                         self.chat.message = brief.into();
+                        self.chat.draft_changed(ui.ctx());
                         edit.request_focus();
                     }
                 }
@@ -769,7 +866,7 @@ impl Studio {
         if let Some(messages) = detail["messages"].as_array() {
             if let Some(latest) = messages.first() {
                 ui.label(skin::heading("CEO", 13.0));
-                ui.label(txt(latest, "instruction"));
+                show_instruction(ui, latest["instruction"].as_str().unwrap_or_default());
             }
             if messages.len() > 1 {
                 ui.collapsing("Earlier CEO instructions", |ui| {
@@ -779,7 +876,12 @@ impl Studio {
                             message["revision"],
                             txt(message, "state")
                         ));
-                        ui.label(txt(message, "instruction"));
+                        ui.push_id(message["revision"].as_i64(), |ui| {
+                            show_instruction(
+                                ui,
+                                message["instruction"].as_str().unwrap_or_default(),
+                            )
+                        });
                     }
                 });
             }

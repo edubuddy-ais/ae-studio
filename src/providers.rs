@@ -673,6 +673,7 @@ pub async fn openrouter_review(
     config: ConnectionConfig,
     max_tokens: u64,
 ) -> Result<String, String> {
+    check_task_context(prompt, Some(&config.model))?;
     budget(a, "openrouter")?;
     let response = a
         .client

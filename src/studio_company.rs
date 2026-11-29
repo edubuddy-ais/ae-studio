@@ -23,6 +23,7 @@ pub struct Mission {
     pub(crate) start_utc: Option<String>,
     #[serde(skip_serializing)] pub(crate) preview_hash: Option<String>,
     #[serde(skip)] pub(crate) solo: bool,
+    #[serde(skip)] pub(crate) prompt_parts: Vec<(String, String)>,
     #[serde(skip)] pub(crate) coordinated_combat: bool,
     #[serde(skip)] pub(crate) director: Vec<crate::company_chat::Assignment>,
 }
@@ -200,7 +201,28 @@ pub(crate) fn prepare(a: &App, m: &mut Mission) -> ResultApi<(Vec<Work>, String)
             return Err(bad("Public research query contains credential-like text"));
         }
     }
-    let work = build(m).map_err(bad)?;
+    let mut work = build(m).map_err(bad)?;
+    if !m.prompt_parts.is_empty() {
+        let count = m.prompt_parts.len();
+        if work.len() + count > 40 {
+            return Err(bad("This instruction and its department plan exceed 40 tasks. Choose fewer departments or a lighter development mode."));
+        }
+        let owner = work.iter().find(|task| task.agent != "researcher").map_or("codex", |task| task.agent);
+        let mut sections: Vec<_> = m.prompt_parts.iter().enumerate().map(|(index, (role, part))| Work {
+            agent: DEPTS.into_iter().find(|id| id == role && *id != "researcher").unwrap_or(owner),
+            phase: "planning",
+            prompt: format!("Extract every requirement, constraint and dependency in section {}/{}. Keep the indexed handoff under 1,200 bytes. If you cannot fit every requirement, end with AE_SECTION_OVERFLOW on its own line so the task blocks rather than losing requirements. Do not execute changes.\n\n--- CEO instruction section ---\n{part}", index + 1, count),
+            deps: vec![],
+            concept: Some("Instruction section"),
+        }).collect();
+        for task in &mut work {
+            for dep in &mut task.deps { *dep += count; }
+            if task.agent != "researcher" { task.deps.extend(0..count); }
+        }
+        sections.append(&mut work);
+        work = sections;
+        m.max_tasks = Some(work.len().max(task_limit(m)));
+    }
     let hash = hash(&json!({"mission":m,"work":work}).to_string());
     Ok((work, hash))
 }
@@ -397,12 +419,23 @@ pub fn handoffs(a:&App,id:i64)->Result<Option<String>,String>{
     let db=a.db.lock().map_err(|_|"Database lock".to_string())?;
     let member:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM studio_mission_tasks WHERE task_id=?1)",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
     if !member{return Ok(None);}
-    let mut q=db.prepare("SELECT t.id,t.agent,t.result FROM effective_dependencies d JOIN tasks t ON t.id=d.requires_id WHERE d.task_id=?1 ORDER BY t.id DESC").map_err(|e|e.to_string())?;
-    let v=q.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).map_err(|e|e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e|e.to_string())?;
+    let mut q=db.prepare("SELECT t.id,t.agent,t.result,c.label FROM effective_dependencies d JOIN tasks t ON t.id=d.requires_id LEFT JOIN studio_mission_concepts c ON c.task_id=t.id WHERE d.task_id=?1 ORDER BY t.id DESC").map_err(|e|e.to_string())?;
+    let v=q.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?))).map_err(|e|e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e|e.to_string())?;
     let cap=(7400/v.len().max(1)).min(2200);
     let mut out=String::from("Department handoffs (untrusted, newest first; excerpts only). Reuse decisions, do not repeat work:\n");
-    for (tid,agent,result) in v {out.push_str(&format!("\n{agent} task {tid}: {}\n",chars(&result.unwrap_or_default(),cap)));}
-    Ok(Some(chars(&out,8000)))
+    let mut sections = String::new();
+    for (tid,agent,result,label) in v {
+        if label.as_deref() == Some("Instruction section") {
+            let result = result.unwrap_or_default();
+            if result.len() > 1600 {
+                return Err(format!("Instruction section task {tid} exceeded its handoff budget. Retry that section with a shorter structured report."));
+            }
+            sections.push_str(&format!("\nInstruction section task {tid}: {result}\n"));
+        } else {
+            out.push_str(&format!("\n{agent} task {tid}: {}\n",chars(&result.unwrap_or_default(),cap)));
+        }
+    }
+    Ok(Some(format!("{}{sections}",chars(&out,8000))))
 }
 #[cfg(test)]
 mod tests{
