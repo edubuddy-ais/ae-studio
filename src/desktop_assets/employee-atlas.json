@@ -1,0 +1,40 @@
+{
+  "size": 48,
+  "frames": 4,
+  "fps": 5,
+  "states": [
+    "idle",
+    "blink",
+    "walk_left",
+    "walk_right",
+    "walk_up",
+    "walk_down",
+    "sit",
+    "stand",
+    "code",
+    "talk",
+    "think",
+    "research",
+    "draw",
+    "model",
+    "animate",
+    "vfx",
+    "audio",
+    "test",
+    "celebrate",
+    "error",
+    "sleep"
+  ],
+  "families": [
+    "claude",
+    "codex",
+    "gemini",
+    "chatgpt",
+    "deepseek",
+    "grok",
+    "astra",
+    "sol",
+    "elevenlabs",
+    "ropilot"
+  ]
+}

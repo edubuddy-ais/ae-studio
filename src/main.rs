@@ -15,6 +15,7 @@ mod extension;
 mod profiles;
 mod providers;
 mod reusable;
+mod generated_assets;
 #[cfg(windows)]
 mod secrets;
 mod tools_guard;
@@ -192,6 +193,25 @@ async fn agents(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
         .map(|(id, role, description)| json!({"id":id,"role":role,"description":description}))
         .collect();
     agents.extend(profiles::list(&a)?);
+    let shared=usage_policy::specialist_cli(&a).map_err(internal)?;
+    let reviewer=providers::selected_reviewer(&a).map(|(route,_)|route.to_owned())
+        .unwrap_or_else(||env::var("NEXUS_REVIEWER_ROUTE").unwrap_or_else(|_|"freellmapi".into()));
+    let db=a.db.lock().map_err(internal)?;
+    let mut stmt=db.prepare("SELECT value FROM settings WHERE name=?1").map_err(internal)?;
+    for agent in &mut agents {
+        let id=agent["id"].as_str().unwrap_or_default();
+        let key=format!("mascot.{id}");
+        let setting=match id{"artist"=>"AE_ARTIST_ROUTE","vfx-designer"=>"AE_VFX_DESIGNER_ROUTE","sfx-designer"=>"AE_SFX_DESIGNER_ROUTE",_=>"AE_SPECIALIST_ROUTE"};
+        let route=match id {
+            "claude"|"codex"|"gemini"=>id.into(),
+            "researcher"=>"tavily".into(),
+            _ if agent["lead"].is_string()=>agent["lead"].as_str().unwrap().to_owned(),
+            _ if tester(id) || light_worker(id)=>reviewer.clone(),
+            _ => env::var(setting).ok().or_else(||shared.clone()).unwrap_or_else(||reviewer.clone()),
+        };
+        agent["route"]=json!(route);
+        agent["mascot"]=json!(stmt.query_row([key],|r|r.get::<_,String>(0)).optional().map_err(internal)?);
+    }
     Ok(Json(json!(agents)))
 }
 async fn providers(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
@@ -283,9 +303,13 @@ fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 async fn tasks(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
     let db = a.db.lock().map_err(internal)?;
-    let mut q=db.prepare("SELECT id,agent,status,result,decision,created,prompt FROM tasks ORDER BY id DESC LIMIT 100").map_err(internal)?;
+    let mut q=db.prepare("SELECT t.id,t.agent,t.status,t.result,t.decision,t.created,t.prompt,m.phase FROM tasks t
+        LEFT JOIN studio_mission_tasks m ON m.task_id=t.id ORDER BY t.id DESC LIMIT 100").map_err(internal)?;
     let rows = q
-        .query_map([], task_row)
+        .query_map([], |row| { let mut task=task_row(row)?;
+            task["phase"]=json!(row.get::<_,Option<String>>(7)?);
+            Ok(task)
+        })
         .map_err(internal)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(internal)?;
@@ -605,7 +629,10 @@ async fn specialist_text(a: &App, prompt: &str, setting: &str) -> Result<String,
         Ok(route) if route == "ae" => ai_gateway::review(a, prompt).await,
         Ok(route) if route == "freellmapi" => free_text(a, prompt, 1800).await,
         Ok(_) => Err(format!("Unknown route for {setting}")),
-        Err(_) => reviewer_text(a, prompt, 1800, "freellmapi").await,
+        Err(_) => match usage_policy::specialist_cli(a)? {
+            Some(account)=>native_text(a,&account,prompt.to_owned()).await,
+            None=>reviewer_text(a, prompt, 1800, "freellmapi").await,
+        },
     }
 }
 
@@ -665,6 +692,14 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
             .map(|s| chars(s, 16000))
             .ok_or_else(|| "Gemini returned no text".into());
     }
+    native_text(a,&route,prompt).await
+}
+
+async fn native_text(a:&App,route:&str,prompt:String)->Result<String,String>{
+    // The planner and advisory specialists can share a connected CLI. Serialize
+    // native processes even when independent HTTP-model tasks run concurrently.
+    static NATIVE:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+    let _slot=NATIVE.acquire().await.map_err(|_|"CLI scheduler closed")?;
     // CLI connections opt-in: external configuration and sandbox policy remain the user's responsibility.
     if !providers::cli_enabled(a, &route) {
         return Err("Sign in and enable this CLI in Settings".into());
@@ -925,9 +960,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/agents", get(agents))
         .route("/v1/academy/{agent}", get(academy::get))
         .route("/v1/studio/evidence-board", get(studio_company::evidence_board))
+        .route("/v1/company/deliveries/{task}/stage",post(assets::stage_delivery))
+        .route("/v1/projects/next",post(extension::select_workspace))
+        .route("/v1/library/generated",get(generated_assets::list))
+        .route("/v1/library/generated/{id}/export",post(generated_assets::export))
         .route("/v1/company/chat", get(company_chat::list).post(company_chat::send))
         .route("/v1/company/chat/{id}", get(company_chat::status))
         .route("/v1/company/chat/{id}/control", post(company_chat::control))
+        .route("/v1/agents/{id}/mascot", post(profiles::mascot))
         .route("/v1/settings/ai", get(usage_policy::status).post(usage_policy::save))
         .route("/v1/artist/plan", post(artist::plan))
         .route("/v1/artist/{id}/review", get(artist::review))
@@ -971,6 +1011,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/tasks/{id}", get(task))
         .route("/v1/tasks/{id}/decision", post(decide))
         .route("/v1/memory/search", post(memory))
+        .route("/v1/memory/verified/{id}", get(vault::inspect_note))
+        .route("/v1/memory/verified/{id}/archive", post(vault::archive_note))
         .route("/v1/memory/verified", post(vault::save_note))
         .route("/v1/skills", get(skills).post(workflow::add_skill))
         .route("/v1/workflows", get(workflow::list).post(workflow::create))

@@ -29,6 +29,17 @@ class Tests(unittest.TestCase):
     config.write_text(json.dumps({'mcpServers':{'Roblox_Studio':spec}}),encoding='utf-8')
     with self.assertRaisesRegex(ValueError,'No allowlisted'):
      desktop_tools.mcp('mcp-status','Roblox_Studio')
+ def test_company_reads_require_matching_project_allowlist_and_schema(self):
+  with tempfile.TemporaryDirectory() as td, patch.dict(os.environ,{'NEXUS_PROJECT':'/tmp/nonexistent'}):
+   available={'script_read':{'type':'object','properties':{'path':{'type':'string'}},'required':['path']}}
+   call={'tool':'script_read','arguments':{'path':'game.Workspace.Module'}}
+   spec={'companyInspection':{'project':td,'reads':[call]}}
+   self.assertEqual(desktop_tools.company_reads(spec,available,{'script_read'}),[])
+   with patch.dict(os.environ,{'NEXUS_PROJECT':td}):
+    self.assertEqual(desktop_tools.company_reads(spec,available,{'script_read'}),[('script_read',call['arguments'])])
+    self.assertEqual(desktop_tools.company_reads(spec,available,set()),[])
+    call['arguments']['path']=3
+    self.assertEqual(desktop_tools.company_reads(spec,available,{'script_read'}),[])
  def test_subprocess_arguments_cannot_expand_application_secrets(self):
   with patch.dict(os.environ, {'GROQ_API_KEY':'fixture-credential'}):
    for arg in ['$GROQ_API_KEY', '${GROQ_API_KEY}', '%groq_api_key%']:

@@ -1,4 +1,4 @@
-"""Run inside Blender. Declarative primitives, materials and object keyframes only.
+"""Run inside Blender. Declarative meshes, materials, armatures and keyframes.
 Never execute model-generated Python or eval arbitrary strings.
 """
 import bpy,json,math,pathlib,sys
@@ -8,9 +8,79 @@ def vec(v,n,limit=1000):
     if not isinstance(v,list) or len(v)!=n or any(type(x) not in (float,int) or not math.isfinite(x) or abs(x)>limit for x in v):raise ValueError('Invalid vector')
     return v
 items=spec.get('objects',[])
-if not 1<=len(items)<=128:raise ValueError('1–128 primitives allowed')
+rig=spec.get('rig')
+if not isinstance(items,list) or len(items)>128 or (not items and not rig):raise ValueError('1–128 primitives allowed')
 bpy.ops.object.select_all(action='SELECT');bpy.ops.object.delete(use_global=False)
 scene=bpy.context.scene;scene.render.fps=30;scene.frame_start=1;scene.frame_end=120
+def segments(style):
+    # Rest coordinates in Blender's Z-up space. The bone origin is the pivot.
+    if style not in ('R6','R15'):
+        raise ValueError('Choose an R6 or R15 hierarchy')
+    detailed=style=='R15'
+    torso='UpperTorso' if detailed else 'Torso'
+    result=[('HumanoidRootPart',None,(0,0,2.1),(0,0,2.4),0)]
+    if detailed:
+        result.append(('LowerTorso','HumanoidRootPart',(0,0,2.0),(0,0,2.65),1.5))
+    result.extend([(torso,'LowerTorso' if detailed else 'HumanoidRootPart',(0,0,2.65 if detailed else 2.0),(0,0,3.8),1.8),
+                   ('Head',torso,(0,0,3.8),(0,0,4.8),1.1)])
+    for side,sign in [('Left',1),('Right',-1)]:
+        for limb,x,top,base,width in [('Arm',1.18,3.65,1.85,.52),('Leg',.45,2.,0.,.74)]:
+            x*=sign
+            parent=torso if limb=='Arm' or not detailed else 'LowerTorso'
+            if detailed:
+                end='Hand' if limb=='Arm' else 'Foot'
+                spans=[(side+'Upper'+limb,top,top-(top-base)*.46),
+                       (side+'Lower'+limb,top-(top-base)*.46,base+.28),
+                       (side+end,base+.28,base)]
+            else:
+                spans=[(side+' '+limb,top,base)]
+            for name,start,stop in spans:
+                result.append((name,parent,(x,0,start),(x,0,stop),width))
+                parent=name
+    return result
+
+def bind(mesh,arm,bone):
+    mesh.parent=arm
+    group=mesh.vertex_groups.new(name=bone)
+    group.add(list(range(len(mesh.data.vertices))),1.,'REPLACE')
+    modifier=mesh.modifiers.new('Rig','ARMATURE')
+    modifier.object=arm
+
+def create_rig(rig):
+    bones=segments(rig.get('type'))
+    data=bpy.data.armatures.new('Roblox hierarchy')
+    arm=bpy.data.objects.new(rig['type']+' Armature',data)
+    bpy.context.collection.objects.link(arm)
+    bpy.context.view_layer.objects.active=arm
+    arm.select_set(True)
+    bpy.ops.object.mode_set(mode='EDIT')
+    for name,parent,head,tail,_ in bones:
+        bone=data.edit_bones.new(name)
+        bone.head=head;bone.tail=tail
+        if parent:bone.parent=data.edit_bones[parent]
+    bpy.ops.object.mode_set(mode='OBJECT')
+    if rig.get('block_meshes',True):
+        material=bpy.data.materials.new('Rig reference material')
+        material.diffuse_color=(.31,.54,.79,1.)
+        for name,_,head,tail,width in bones:
+            if not width:continue
+            loc=tuple((a+b)/2 for a,b in zip(head,tail))
+            bpy.ops.mesh.primitive_cube_add(size=1,location=loc)
+            mesh=bpy.context.object;mesh.name=name
+            mesh.scale=(width,min(width,.85),abs(tail[2]-head[2])*.97)
+            mesh.data.materials.append(material)
+            bind(mesh,arm,name)
+    keys=rig.get('pose_keys',[])
+    if not isinstance(keys,list) or len(keys)>256:raise ValueError('At most 256 bone keys')
+    for key in keys:
+        frame=key.get('frame');bone=arm.pose.bones.get(key.get('bone',''))
+        if bone is None or type(frame)!=int or not 1<=frame<=120:raise ValueError('Invalid pose key target')
+        bone.rotation_mode='XYZ'
+        bone.rotation_euler=[math.radians(n) for n in vec(key['rotation_degrees'],3,360)]
+        bone.keyframe_insert(data_path='rotation_euler',frame=frame)
+    return arm
+
+arm=create_rig(rig) if rig is not None else None
 for x in items:
     typ=x['kind'];name=x['name'];loc=vec(x.get('location',[0,0,0]),3);rot=vec(x.get('rotation_degrees',[0,0,0]),3);scale=vec(x.get('scale',[1,1,1]),3);color=vec(x.get('color',[0.6,0.6,0.6]),3,1)
     if not isinstance(name,str) or not 1<=len(name)<=80 or any(a<=0 for a in scale) or any(a<0 for a in color):raise ValueError('Invalid object')
@@ -21,6 +91,9 @@ for x in items:
     else:raise ValueError('Unknown primitive')
     o=bpy.context.object;o.name=name;o.scale=scale;o.rotation_euler=[math.radians(a) for a in rot]
     mat=bpy.data.materials.new(name+' Material');mat.diffuse_color=(*color,1);mat.use_nodes=True;mat.node_tree.nodes.get('Principled BSDF').inputs['Base Color'].default_value=(*color,1);o.data.materials.append(mat)
+    if 'bone' in x:
+        if arm is None or x['bone'] not in arm.data.bones:raise ValueError('Unknown skinning bone')
+        bind(o,arm,x['bone'])
     keys=x.get('keyframes',[])
     if len(keys)>32:raise ValueError('Too many keyframes')
     for k in keys:

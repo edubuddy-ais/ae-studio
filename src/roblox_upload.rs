@@ -14,9 +14,10 @@ fn digest(b:&[u8])->String{hex::encode(Sha256::digest(b))}
 fn review_hash(bytes:&[u8],agent:&str,name:&str,desc:&str,kind:&str,creator:&str,universe:&str)->String{
     hash(&json!([digest(bytes),agent,name,desc,kind,creator,universe,"restricted-or-private-audio",0]).to_string())
 }
-fn path(a:&App,s:&str)->Result<PathBuf,ApiError>{
+pub(crate) fn path(a:&App,s:&str)->Result<PathBuf,ApiError>{
     let (prefix,relative)=s.split_once('/').ok_or_else(||bad("Choose art/, sfx/ or project/ relative file"))?;
     let base=match prefix{"art"=>root().join("generated-art"),"sfx"=>root().join("generated-sfx"),"project"=>a.project.clone(),_=>return Err(bad("Unknown asset source"))};
+    if !base.is_dir() || fs::symlink_metadata(&base).map_err(internal)?.file_type().is_symlink(){return Err(bad("Unsafe asset directory"));}
     if relative.len()>240||relative.split('/').any(|p|p.is_empty()||p=="."||p==".."||p.starts_with('.')||p.ends_with(' ')||p.ends_with('.')||!p.bytes().all(|b|b.is_ascii_alphanumeric()||b"._- ".contains(&b))){return Err(bad("Unsafe source path"));}
     let mut p=base.clone();
     for seg in relative.split('/'){p.push(seg);if fs::symlink_metadata(&p).map_err(internal)?.file_type().is_symlink(){return Err(bad("Symlinks forbidden"));}}

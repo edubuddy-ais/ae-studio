@@ -5,7 +5,7 @@ pub async fn project(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value
     let db = a.db.lock().map_err(internal)?;
     let paused = workflow::is_paused(&db).map_err(internal)?;
     Ok(Json(
-        json!({"project":a.project,"vault":a.vault,"knowledge":a.knowledge,"data":root(),"mock":a.mock,"paused":paused}),
+        json!({"project":a.project,"vault":a.vault,"knowledge":a.knowledge,"data":root(),"can_select_workspace":!a.mock && env::var_os("AE_WORKSPACE_PROFILE").is_some(),"mock":a.mock,"paused":paused}),
     ))
 }
 // Bounded inventory; contents aren't sent to providers by the scan.
@@ -132,7 +132,9 @@ pub async fn run_interruptible(
                 return Ok(review);
             }
         }
-        run_task(a, t, prompt).await
+        if !a.mock && t.agent=="codex" {
+            company_chat::checked_script_delivery(a,id,t,prompt).await
+        } else {run_task(a,t,prompt).await}
     };
     tokio::pin!(run);
     loop {
@@ -354,4 +356,26 @@ fn external_is_running(a: &App, id: i64) -> ResultApi<bool> {
             |row| row.get(0),
         )
         .map_err(internal)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSelection { project:String, vault:String }
+
+/// Select the launcher's next isolated project. Never retarget a running queue.
+pub async fn select_workspace(State(a):State<App>,headers:HeaderMap,Json(input):Json<WorkspaceSelection>)->ResultApi<Json<Value>>{
+    auth(&a,&headers)?;
+    if a.mock{return Err(bad("Choose a workspace from the live launcher"));}
+    let profile=env::var_os("AE_WORKSPACE_PROFILE").map(PathBuf::from).ok_or_else(||bad("Open Ae Studio with the launcher to select a workspace"))?;
+    let directory=|name:&str|{
+        let path=PathBuf::from(name);
+        if !path.is_absolute() || !path.is_dir(){return Err(bad("Choose an existing absolute directory"));}
+        path.canonicalize().map_err(internal)
+    };
+    let project=directory(input.project.trim())?;
+    let vault=directory(input.vault.trim())?;
+    if project.starts_with(&vault) || vault.starts_with(&project){return Err(bad("Select separate project and vault folders"));}
+    let settings=serde_json::to_string_pretty(&json!({"project":project,"vault":vault})).map_err(internal)?;
+    assets::write_atomic(&profile,&settings)?;
+    Ok(Json(json!({"state":"saved_for_next_launch","project":project,"vault":vault})))
 }

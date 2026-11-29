@@ -117,6 +117,13 @@ pub async fn propose(
         return Err(bad("Testers cannot propose file writes"));
     }
     studio_company::allow_proposal(&db, p.task_id)?;
+    let pending:Option<i64>=db.query_row("SELECT id FROM proposals WHERE task_id=?1 AND path=?2 AND base_hash=?3 AND content=?4 AND state='pending' LIMIT 1",
+        params![p.task_id,p.path,p.base_hash,p.content],|r|r.get(0)).optional().map_err(internal)?;
+    if let Some(id) = pending {
+        return Ok(Json(
+            json!({"id":id,"state":"pending","changes_applied":false}),
+        ));
+    }
     db.execute(
         "INSERT INTO proposals(task_id,path,base_hash,content) VALUES(?1,?2,?3,?4)",
         params![p.task_id, p.path, p.base_hash, p.content],
@@ -388,4 +395,57 @@ pub async fn read_file(
     Ok(Json(
         json!({"path":q.path,"base_hash":digest(&t),"content":t}),
     ))
+}
+
+/// Stage the stored delivery against its original CEO-supplied script reference.
+/// The browser/desktop cannot substitute a different source, path or base digest.
+pub async fn stage_delivery(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(task): Path<i64>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &headers)?;
+    if a.mock {
+        return Err(bad("A live company delivery is required"));
+    }
+    let (result, context): (String, String) = {
+        let db = a.db.lock().map_err(internal)?;
+        db.query_row(
+            "SELECT t.result,r.context FROM tasks t JOIN studio_mission_tasks mt ON mt.task_id=t.id
+            JOIN company_revisions r USING(workflow_id) JOIN company_threads c ON c.id=r.thread_id
+            WHERE t.id=?1 AND t.agent='codex' AND mt.phase='delivery' AND t.status='completed'
+            AND c.active_revision=r.revision",
+            [task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or_else(|| bad("Current Codex delivery required"))?
+    };
+    let evidence: Value = serde_json::from_str(&context).map_err(internal)?;
+    let script = &evidence["edit_reference"];
+    let path = script["path"]
+        .as_str()
+        .ok_or_else(|| bad("This mission has no scoped script"))?;
+    let replaced = result
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("AE_LUAU_REPLACEMENT "))
+        .ok_or_else(|| bad("Delivery contains no script replacement"))?;
+    let content: String =
+        serde_json::from_str(replaced).map_err(|_| bad("Invalid replacement text"))?;
+    if content.trim().is_empty() {
+        return Err(bad("Empty replacement"));
+    }
+    propose(
+        State(a),
+        headers,
+        Json(Proposal {
+            task_id: task,
+            path: path.into(),
+            base_hash: script["digest"].as_str().unwrap_or("").into(),
+            content,
+        }),
+    )
+    .await
 }

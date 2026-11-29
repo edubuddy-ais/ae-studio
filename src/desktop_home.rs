@@ -95,7 +95,7 @@ impl Studio {
             .and_then(|project| project["mock"].as_bool())
         {
             Some(true) => (skin::AMBER, "Mock session"),
-            Some(false) => (skin::GREEN, "Live session"),
+            Some(false) => (skin::GREEN, "Local workspace"),
             None if self.pending > 0 => (MUTED, "Connecting"),
             None => (skin::RED, "Disconnected"),
         }
@@ -127,7 +127,7 @@ impl Studio {
                     self.send("proposals", "/v1/proposals", None);
                 }
                 3 => self.refresh_collaboration(),
-                6 => self.send("reusable", "/v1/library/reusable", None),
+                6 => {self.send("reusable", "/v1/library/reusable", None);self.send("generated","/v1/library/generated",None);},
                 5 => {
                     self.send("memory_events", "/v1/memory/events", None);
                     self.send("skills", "/v1/skills", None);
@@ -167,13 +167,13 @@ impl Studio {
                 self.wordmark(ui.painter(), logo, expanded);
                 ui.separator();
                 ui.add_space(5.0);
-                for (idx, title) in PAGES.iter().enumerate() {
+                for (idx, icon, title) in PAGES {
                     if idx == 7 {
                         ui.add_space(6.0);
                         ui.separator();
                         ui.add_space(2.0);
                     }
-                    if skin::nav(ui, skin::NAV[idx], title, self.page == idx, expanded).clicked() {
+                    if skin::nav(ui, icon, title, self.page == idx || idx == 7 && matches!(self.page, 2..=4), expanded).clicked() {
                         self.navigate(idx);
                     }
                 }
@@ -210,16 +210,16 @@ impl Studio {
         egui::TopBottomPanel::top("session-bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_gray(18))
+                    .fill(Color32::from_rgb(21,24,43))
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if skin::button(ui, Icon::Cube, &self.project_name(), false)
-                        .on_hover_text("Project settings")
+                        .on_hover_text("Open project")
                         .clicked()
                     {
-                        self.navigate(7);
+                        self.navigate(9);
                     }
                     let (color, mode) = self.mode();
                     if ui.available_width() > 290.0 {
@@ -249,7 +249,7 @@ impl Studio {
         egui::TopBottomPanel::bottom("status-bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_gray(16))
+                    .fill(Color32::from_rgb(16,19,34))
                     .inner_margin(egui::Margin::symmetric(14, 5)),
             )
             .show(ctx, |ui| {
@@ -284,6 +284,8 @@ impl Studio {
                         match self.page {
                             0 => self.overview(ui),
                             1 => self.agents(ui),
+                            8 => self.office_page(ui),
+                            9 => self.projects_page(ui),
                             2 => self.workflow(ui),
                             3 => self.studio(ui),
                             4 => self.playtesting(ui),
@@ -335,13 +337,41 @@ impl Studio {
     }
 
     pub(super) fn overview(&mut self, ui: &mut Ui) {
-        skin::page_title(ui, Icon::Team, "Company", "Direct the Roblox development team");
+        let project=self.project_name();
+        let height=if self.chat.has_thread(){100.}else{(ui.available_width()*0.27).clamp(156.,258.)};
+        let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),height),Sense::hover());
+        if let Some(tex)=&self.night {skin::cover(ui.painter(),r,12.,tex);}
+        let padding=22.;
+        ui.painter().text(r.left_bottom()+Vec2::new(padding,-padding-44.),Align2::LEFT_BOTTOM,&project,skin::font(15.,true),Color32::from_rgb(211,211,254));
+        ui.painter().text(r.left_bottom()+Vec2::new(padding,-padding),Align2::LEFT_BOTTOM,if self.chat.has_thread(){"Company chat"}else{"What are we building?"},skin::font(30.,true),Color32::WHITE);
+        ui.add_space(3.);
         self.company_chat(ui);
-        ui.collapsing("Project dashboard", |ui| {
-            let tasks = items(&self.data("tasks"));
-            self.overview_main(ui, &tasks);
-            self.overview_side(ui, &tasks);
+    }
+
+    fn projects_page(&mut self, ui: &mut Ui) {
+        skin::page_title(ui, Icon::Folder, "Projects", &self.project_name());
+        let tasks = items(&self.data("tasks"));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Development history").clicked(){self.workflow_tab=0;self.navigate(2);}
+            if ui.button("Checkpoints").clicked(){self.workflow_tab=4;self.navigate(2);}
+            if ui.button("Open development tools").clicked(){self.navigate(3);}
+            if ui.button("Playtest evidence").clicked(){self.navigate(4);}
         });
+        let workspace=self.data("project");
+        if workspace["can_select_workspace"]==true {
+            ui.collapsing("Open another project",|ui|{
+                if self.next_vault.is_empty(){self.next_vault=txt(&workspace,"vault");}
+                ui.label("Roblox project folder");
+                ui.text_edit_singleline(&mut self.next_project);
+                ui.label("Obsidian vault folder");
+                ui.text_edit_singleline(&mut self.next_vault);
+                if ui.add_enabled(!self.next_project.trim().is_empty() && !self.next_vault.trim().is_empty() && self.pending==0,egui::Button::new("Use on next launch")).clicked(){
+                    self.send("workspace_saved","/v1/projects/next",Some(json!({"project":self.next_project,"vault":self.next_vault})));
+                }
+            });
+        }
+        self.overview_main(ui, &tasks);
+        self.overview_side(ui, &tasks);
     }
 
     fn overview_main(&mut self, ui: &mut Ui, tasks: &[Value]) {
@@ -497,7 +527,7 @@ impl Studio {
             let w = (ui.available_width() - 9.0) / 2.0;
             for row in [
                 [
-                    (Icon::Plus, "New task", "Assign an agent", 8),
+                    (Icon::Team, "Company chat", "Brief the director", 0),
                     (Icon::Cube, "Assets", "Browse project", 6),
                 ],
                 [
@@ -509,14 +539,8 @@ impl Studio {
                     for (icon, title, detail, dest) in row {
                         column(ui, w, |ui| {
                             if skin::tile(ui, icon, title, detail, 82.0).clicked() {
-                                if dest == 8 {
-                                    self.new_task_open = true;
-                                } else {
-                                    if dest == 3 {
-                                        self.studio_tab = 1;
-                                    }
-                                    self.navigate(dest);
-                                }
+                                if dest == 3 {self.studio_tab=1;}
+                                self.navigate(dest);
                             }
                         });
                     }
@@ -690,8 +714,28 @@ impl Studio {
             "Settings",
             "Manage provider connections and your local workspace",
         );
-        self.ai_model_settings(ui);
+        ui.collapsing("Advanced models and operating limits", |ui|self.ai_model_settings(ui));
+        ui.collapsing("Advanced workflow tools", |ui|{
+            if ui.button("Manual assignment and approvals").clicked(){self.workflow_tab=0;self.navigate(2);}
+            if ui.button("Development tools").clicked(){self.navigate(3);}
+            if ui.button("Playtesting").clicked(){self.navigate(4);}
+        });
         ui.collapsing("Advanced specialist configuration", |ui| self.specialists(ui));
+        ui.collapsing("Employee mascots", |ui|{
+            let roster=self.data("agents");
+            for agent in roster.as_array().into_iter().flatten(){
+                let id=txt(agent,"id");
+                let current=agent["mascot"].as_str().unwrap_or("default");
+                ui.horizontal(|ui|{
+                    ui.label(agent["name"].as_str().unwrap_or(agent_label(&id)));
+                    egui::ComboBox::from_id_salt(("mascot",&id)).selected_text(current).show_ui(ui,|ui|{
+                        for f in std::iter::once("default").chain(office::FAMILIES){
+                            if ui.selectable_label(current==f,f).clicked(){self.mutate(&format!("/v1/agents/{id}/mascot"),json!({"family":f}));}
+                        }
+                    });
+                });
+            }
+        });
         let width = ui.available_width();
         if width >= 760.0 {
             let left = (width * 0.59).max(425.0);
@@ -714,6 +758,13 @@ impl Studio {
                 return;
             }
             let draft=self.ai_settings_draft.get_or_insert_with(||actual["policy"].clone());
+            let mut shared=draft["specialist_cli"].as_str().unwrap_or("").to_owned();
+            egui::ComboBox::from_label("Director and specialist text requests").selected_text(if shared.is_empty(){"Configured free reviewer"}else{agent_label(&shared)}).show_ui(ui,|ui|{
+                for (id,label) in [("","Configured free reviewer"),("codex","Use connected Codex account"),("claude","Use connected Claude account")]{
+                    ui.selectable_value(&mut shared,id.to_owned(),label);
+                }
+            });
+            draft["specialist_cli"]=if shared.is_empty(){Value::Null}else{json!(shared)};
             for (id,name,efforts) in [
                 ("claude","Claude Code", &["default","low","medium","high","max"][..]),
                 ("codex","Codex", &["default","minimal","low","medium","high","xhigh"][..]),
@@ -957,7 +1008,7 @@ impl Studio {
             ui.separator();
             let vault = txt(&project, "vault");
             row_heading(ui, Icon::Book, "Obsidian vault", file_label(&vault));
-            if skin::button(ui, Icon::Arrow, "Open Second Brain", false).clicked() {
+            if skin::button(ui, Icon::Arrow, "Open Knowledge", false).clicked() {
                 self.navigate(5);
             }
         });
@@ -1090,12 +1141,8 @@ impl Studio {
                         self.search_needs_focus = false;
                     }
                     let needle = self.search_input.trim().to_lowercase();
-                    for (idx, name) in PAGES
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, n)| n.to_lowercase().contains(&needle))
-                    {
-                        if skin::nav(ui, skin::NAV[idx], name, false, true).clicked() {
+                    for (idx, icon, name) in PAGES.into_iter().filter(|(_, _, name)| name.to_lowercase().contains(&needle)) {
+                        if skin::nav(ui, icon, name, false, true).clicked() {
                             self.navigate(idx);
                             self.search_open = false;
                         }

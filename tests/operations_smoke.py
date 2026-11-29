@@ -121,6 +121,7 @@ def live_backend(binary, folder, gateway_port):
     mcp_config.write_text(json.dumps({"mcpServers":{"Roblox_Studio":{
         "command":sys.executable,"args":[str(mcp)],"allowedTools":["get_studio_state"]
     }}}),encoding="utf-8")
+    env["AE_WORKSPACE_PROFILE"]=str(folder/"workspace.json")
     env["AE_MCP_CONFIG"] = str(mcp_config)
     env["AE_PYTHON_EXE"] = sys.executable
     if os.name != "nt":
@@ -130,8 +131,10 @@ def live_backend(binary, folder, gateway_port):
             "if sys.argv[1:] == ['login', 'status']: raise SystemExit(0)\n"
             "assert '--sandbox' in sys.argv and 'read-only' in sys.argv and sys.argv[-1] == '-'\n"
             "text = sys.stdin.read()\n"
-            "assert 'MissionCompilerCheck' in text or ('Review progression constraints.' in text and 'Updated stability' in text), text\n"
-            "assert 'Ae Studio Academy handbook for codex' in text, text\n"
+            "assert 'SharedAccountVerification' in text or 'MissionCompilerCheck' in text or ('Review progression constraints.' in text and 'Updated stability' in text), text\n"
+            "expected='qa-engineer' if 'SharedAccountVerification' in text else 'codex'\n"
+            "assert 'Ae Studio Academy handbook for '+expected in text, text\n"
+            "if 'AE_LUAU_REPLACEMENT' in text: print('AE_LUAU_REPLACEMENT '+chr(34)+('return 23' if 'AE_COMPILER_CORRECTION' in text else 'local = broken')+chr(34))\n"
             "print('CLI fixture received approved specialist and current vault context')\n",
             encoding="utf-8",
         )
@@ -187,6 +190,19 @@ def run_blender(env):
     assert call(scene, "glb").read_bytes().startswith(b"glTF")
     assert call(scene, "fbx").read_bytes().startswith(b"Kaydara FBX Binary")
     assert not any(p.name.endswith(".blend") for p in data.iterdir())
+    for style,count,bone in [("R6",6,"Right Arm"),("R15",15,"RightHand")]:
+        rig=call(ROOT/f"templates/{style}.json","generate")
+        details=json.loads(call(rig,"inspect").read_text())
+        skeleton=details["rigs"][0]
+        assert len(skeleton["bound_meshes"])==count and len(skeleton["bones"])==count+1
+        assert skeleton["bones"][bone] and details["actions"]
+        data=call(rig,"glb").read_bytes()
+        chunk=int.from_bytes(data[12:16],"little")
+        document=json.loads(data[20:20+chunk])
+        assert document["skins"] and document["animations"]
+        assert any(n.get("name")==bone for n in document["nodes"])
+        assert call(rig,"fbx").read_bytes().startswith(b"Kaydara FBX Binary")
+    print("Both Blender skeletons exported bound meshes and bone animation; Roblox avatar import remains untested.")
     print(f"Real Blender generate, inspect, preview, GLB and FBX passed ({len(preview)} triangles)")
 
 
@@ -299,6 +315,22 @@ def check_company_chat(req, folder, calls):
     request = calls[-1]["messages"][-1]["content"]
     assert "Use a matte finish" in request and "Approved planning handoff from creative-director" in request
     assert final["reviews"][0]["decision"] == "approve"
+    artist = next(t["id"] for t in final["tasks"] if t["agent"]=="artist" and t["phase"]=="delivery")
+    review_path = f"/v1/artist/{artist}/review"
+    assert not req(review_path)["ready"]
+    req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":final["delivery_hash"]})
+    reviewed = req(review_path)
+    assert reviewed["ready"], reviewed
+    rendered = req("/v1/artist/render",{"task_id":artist,"approved":True,"result_hash":reviewed["result_hash"]})
+    assert Path(rendered["path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    gallery = req("/v1/library/generated")
+    entry = next(a for a in gallery if a["source"]==rendered["upload_source"])
+    export = f"/v1/library/generated/{entry['id']}/export"
+    copy = {"destination":"CompanyArt.png","digest":entry["digest"]}
+    req(export,copy)
+    assert (folder/"project"/copy["destination"]).read_bytes() == Path(rendered["path"]).read_bytes()
+    req(export,copy,status=409)
+    print("Company artist delivered a renderable recipe. The accepted delivery produced a local PNG.")
     print("Bounded specialist assistance and CEO review notes reached the delivery task")
     image = folder/"project"/"Reference.jpg"
     shutil.copyfile(ROOT/"src"/"desktop_assets"/"project-concept.jpg",image)
@@ -312,7 +344,9 @@ def check_company_chat(req, folder, calls):
     assert base64.b64decode(url.split(",",1)[1]) == image.read_bytes()
     print("Company vision route received the exact approved reference bytes")
     if os.name != "nt" and os.environ.get("AE_LUAU_COMPILE"):
-        check_mission = req("/v1/company/chat", {"instruction":"Prepare MissionCompilerCheck Luau script"},status=202)
+        target=folder/"project"/"Scoped.luau"
+        target.write_text("return 11",encoding="utf-8")
+        check_mission = req("/v1/company/chat", {"instruction":"Prepare MissionCompilerCheck Luau script","propose_script":True,"references":["Scoped.luau"]},status=202)
         check_path = f"/v1/company/chat/{check_mission['thread']}"
         decision = f"/v1/studio/missions/{check_mission['workflow']}/decision"
         ready = wait_until(req,check_path,lambda state:state["plan_ready"])
@@ -320,6 +354,18 @@ def check_company_chat(req, folder, calls):
         ready = wait_until(req,check_path,lambda state:state["delivery_ready"])
         req(decision,{"phase":"delivery","decision":"approve","snapshot_hash":ready["delivery_hash"]})
         owner = next(task["id"] for task in ready["tasks"] if task["phase"]=="delivery")
+        verify=ready["trace"]
+        assert [json.loads(e["detail"])["status"] for e in verify if e["kind"]=="delivery_syntax"]==["passed","failed"]
+        assert sum(e["kind"]=="compiler_revision" for e in verify)==1
+        stage=f"/v1/company/deliveries/{owner}/stage"
+        target.write_text("return 12",encoding="utf-8")
+        req(stage,{},status=409)
+        target.write_text("return 11",encoding="utf-8")
+        staged=req(stage,{})
+        assert req(stage,{})["id"]==staged["id"] and target.read_text()=="return 11"
+        scoped=f"/v1/proposals/{staged['id']}"
+        assert req(scoped+"/apply",{})["state"]=="applied" and target.read_text()=="return 23"
+        assert req(scoped+"/rollback",{})["state"]=="rolled_back" and target.read_text()=="return 11"
         args = {"task_id":owner,"path":"MissionCheck.luau","base_hash":"missing"}
         failed = req("/v1/proposals",dict(args,content="local = broken"))
         req(f"/v1/proposals/{failed['id']}/apply",{},status=400)
@@ -330,7 +376,7 @@ def check_company_chat(req, folder, calls):
         assert (folder/"project"/"MissionCheck.luau").read_text()=="return 42"
         evidence = req(check_path)
         checks = [json.loads(e["detail"])["status"] for e in evidence["trace"] if e["kind"]=="luau_check"]
-        assert checks == ["passed","failed"] and not evidence["actual_game_changes_verified"]
+        assert checks[:2] == ["passed","failed"] and not evidence["actual_game_changes_verified"]
         assert req(proposal_url+"/rollback",{})["state"]=="rolled_back"
         assert not (folder/"project"/"MissionCheck.luau").exists()
         print("Mission proposal rejected invalid Luau, applied corrected Luau, and rolled back the actual file")
@@ -432,6 +478,11 @@ def main():
             assert 0 <= resource["cpu_percent"] <= 100, resource
             assert 0 < resource["available_ram_bytes"] <= resource["system_ram_bytes"], resource
             assert req("/v1/queue/pause", {"paused": True})["paused"]
+            req("/v1/projects/next",{"project":"relative","vault":str(folder/"vault")},status=400)
+            next_project=folder/"Other Game"; next_project.mkdir()
+            req("/v1/projects/next",{"project":str(next_project),"vault":str(folder/"vault")})
+            assert Path(json.loads((folder/"workspace.json").read_text())["project"])==next_project.resolve()
+            assert Path(req("/v1/project")["project"])==folder/"project"
             check_checkpoints(req, folder)
             note = {"id": "movement", "markdown": "Verified collision with [[Traversal]]."}
             saved = req("/v1/memory/verified", note)
@@ -446,6 +497,17 @@ def main():
             sibling.mkdir(parents=True)
             (sibling/"fixture.md").write_text("hiddenforothervault", encoding="utf-8")
             assert not req("/v1/memory/search", {"query": "hiddenforothervault"})
+
+            req("/v1/agents/codex/mascot",{"family":"unknown"},status=400)
+            req("/v1/agents/codex/mascot",{"family":"astra"})
+            assert next(a for a in req("/v1/agents") if a["id"]=="codex")["mascot"]=="astra"
+            archive = {"id":"retired","markdown":"uniqueobsoleteword"}
+            saved_archive = req("/v1/memory/verified",archive)
+            inspected = req("/v1/memory/verified/retired")
+            assert inspected["markdown"] == archive["markdown"] and inspected["revision"] == saved_archive["revision"]
+            req("/v1/memory/verified/retired/archive", {"expected":"stale"},status=409)
+            req("/v1/memory/verified/retired/archive", {"expected":inspected["revision"]})
+            assert not req("/v1/memory/search",{"query":"uniqueobsoleteword"})
 
             profile = {"id": "custom-quest", "name": "Quest specialist", "lead": "codex",
                        "instructions": "Review progression constraints.", "skills": ["roblox-engineering"]}
@@ -511,6 +573,14 @@ def main():
             check_collaboration(req, folder)
             check_company_chat(req, folder, sent)
             check_project_director(req)
+            if os.name != "nt":
+                policy=req("/v1/settings/ai")["policy"]
+                policy["specialist_cli"]="codex"
+                req("/v1/settings/ai",policy)
+                routed=req("/v1/company/chat",{"instruction":"SharedAccountVerification review the evidence","mode":"review"},status=202)
+                reviewed=wait_until(req,f"/v1/company/chat/{routed['thread']}",lambda state:state["plan_ready"])
+                assert reviewed["tasks"][0]["agent"]=="qa-engineer" and "CLI fixture received" in reviewed["tasks"][0]["result"]
+                print("QA used the selected shared CLI with its own Academy handbook")
     print("Live local workflow, vault, profiles, external tool exclusion and vision fixture passed")
 
 

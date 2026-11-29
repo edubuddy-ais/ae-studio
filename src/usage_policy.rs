@@ -11,7 +11,7 @@ pub struct Lead{pub model:String,pub effort:String}
 pub struct Caps{pub daily:i64,pub monthly:i64}
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Policy{claude:Lead,codex:Lead,global_daily:i64,caps:BTreeMap<String,Caps>}
+pub struct Policy{#[serde(default)] specialist_cli:Option<String>,claude:Lead,codex:Lead,global_daily:i64,caps:BTreeMap<String,Caps>}
 fn defaults()->Policy{
     let mut caps=BTreeMap::new();
     for id in IDS{
@@ -19,12 +19,13 @@ fn defaults()->Policy{
         caps.insert(id.into(),Caps{daily,monthly});
     }
     let lead=Lead{model:String::new(),effort:"default".into()};
-    Policy{claude:lead.clone(),codex:lead,global_daily:env::var("NEXUS_DAILY_REQUESTS").ok().and_then(|s|s.parse::<i64>().ok()).unwrap_or(20).clamp(1,200),caps}
+    Policy{specialist_cli:None,claude:lead.clone(),codex:lead,global_daily:env::var("NEXUS_DAILY_REQUESTS").ok().and_then(|s|s.parse::<i64>().ok()).unwrap_or(20).clamp(1,200),caps}
 }
 fn valid_model(s:&str)->bool{
     s.is_empty()||(s.len()<=160&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:/".contains(&b))&&!s.contains(".."))
 }
 fn validate(p:&Policy)->Result<(),String>{
+    if p.specialist_cli.as_deref().is_some_and(|id|!matches!(id,"claude"|"codex")){return Err("Choose an existing CLI connection".into());}
     if !valid_model(&p.claude.model)||!valid_model(&p.codex.model){return Err("Use a valid CLI model ID or blank for default".into());}
     if !["default","low","medium","high","max"].contains(&p.claude.effort.as_str())||!["default","minimal","low","medium","high","xhigh"].contains(&p.codex.effort.as_str()){return Err("Invalid CLI thinking effort".into());}
     if !(0..=2000).contains(&p.global_daily)||p.caps.len()!=IDS.len(){return Err("Invalid total cap or provider list".into());}
@@ -34,6 +35,10 @@ fn validate(p:&Policy)->Result<(),String>{
 fn load(db:&Connection)->Result<Policy,String>{
     let s:Option<String>=db.query_row("SELECT value FROM settings WHERE name='ai_usage_policy'",[],|r|r.get(0)).optional().map_err(|_|"Could not load AI settings")?;
     match s{None=>Ok(defaults()),Some(s)=>{let p=serde_json::from_str(&s).map_err(|_|"Stored AI settings invalid")?;validate(&p)?;Ok(p)}}
+}
+pub fn specialist_cli(a:&App)->Result<Option<String>,String>{
+    let db=a.db.lock().map_err(|_|"Database lock")?;
+    Ok(load(&db)?.specialist_cli)
 }
 pub fn lead(a:&App,id:&str)->Result<Lead,String>{
     let db=a.db.lock().map_err(|_|"Database lock")?;let p=load(&db)?;

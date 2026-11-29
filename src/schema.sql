@@ -45,3 +45,9 @@ CREATE TABLE IF NOT EXISTS company_quality_revision (
     correction INTEGER NOT NULL REFERENCES tasks(id),
     recheck INTEGER NOT NULL REFERENCES tasks(id)
 );
+
+CREATE TABLE IF NOT EXISTS generated_assets(
+    id INTEGER PRIMARY KEY, project TEXT NOT NULL, source TEXT NOT NULL UNIQUE, owner TEXT NOT NULL,
+    origin INTEGER NOT NULL, digest TEXT NOT NULL, bytes INTEGER NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS generated_assets_project ON generated_assets(project,id);

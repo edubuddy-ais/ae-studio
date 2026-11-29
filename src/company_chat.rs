@@ -8,14 +8,22 @@ use studio_company as missions;
 enum Mode {
     Solo,
     Economy,
-    #[default]
     Team,
+    #[default]
+    Auto,
+    Creative,
+    Debug,
+    Review,
     Quality,
 }
 
 impl Mode {
     fn name(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
+            Self::Creative => "creative",
+            Self::Debug => "debug",
+            Self::Review => "review",
             Self::Solo => "solo",
             Self::Economy => "economy",
             Self::Team => "team",
@@ -36,6 +44,8 @@ pub struct Message {
     #[serde(default)]
     inspect_studio: bool,
     #[serde(default)]
+    propose_script: bool,
+    #[serde(default)]
     analyze_images: bool,
     thread: Option<i64>,
     expected_revision: Option<i64>,
@@ -48,7 +58,23 @@ fn route(
     research_query: Option<String>,
     evidence: &Value,
 ) -> ResultApi<missions::Mission> {
-    let text = brief.to_ascii_lowercase();
+    // Filenames identify inputs. A module named Balance.luau alone is not a
+    // request to redesign the game economy. Preserve the original CEO brief.
+    let mut text = brief.to_ascii_lowercase();
+    for reference in evidence["references"].as_array().into_iter().flatten() {
+        if let Some(path) = reference["path"].as_str() {
+            let path = path.to_ascii_lowercase();
+            let noun = if path.ends_with(".lua") || path.ends_with(".luau") {
+                "script"
+            } else {
+                "reference"
+            };
+            text = text.replace(&path, noun);
+            if let Some((_, name)) = path.rsplit_once('/') {
+                text = text.replace(name, noun);
+            }
+        }
+    }
     let visual = ["visual", "lighting", "look of"]
         .iter()
         .any(|p| text.contains(p));
@@ -73,7 +99,7 @@ fn route(
         "standard"
     };
     let mut mission = missions::Mission {
-        brief,
+        brief: text.clone(),
         title,
         research_query,
         qa: "none".into(),
@@ -82,6 +108,7 @@ fn route(
         ..Default::default()
     };
     let mut owners = missions::departments(&mission).map_err(bad)?;
+    mission.brief = brief;
     if icon && !visual && !combat && !map {
         owners.retain(|id| matches!(*id, "artist" | "researcher"));
     }
@@ -125,6 +152,23 @@ fn route(
     if fix {
         owners.extend(["codex", "qa-engineer"]);
     }
+    match mode {
+        Mode::Creative => {
+            mission.parallel_concepts = true;
+            owners.push("creative-director");
+        }
+        Mode::Debug => owners.extend(["codex", "qa-engineer"]),
+        Mode::Review => {
+            owners.retain(|id| {
+                matches!(
+                    *id,
+                    "security-engineer" | "performance-engineer" | "researcher"
+                )
+            });
+            owners.push("qa-engineer");
+        }
+        _ => {}
+    }
     if matches!(mode, Mode::Quality) {
         owners.extend(["qa-engineer", "release-manager"]);
         if combat || map || visual {
@@ -145,7 +189,12 @@ fn route(
             .or_else(|| owners.iter().copied().find(|id| *id != "researcher"))
             .unwrap_or("codex")
     };
-    if matches!(mode, Mode::Solo) {
+    let simple_auto = matches!(mode, Mode::Auto)
+        && mission.research_query.is_none()
+        && primary == "freellmapi-light"
+        && owners.iter().all(|owner| *owner == primary)
+        && !mission.parallel_concepts;
+    if matches!(mode, Mode::Solo) || simple_auto {
         if mission.research_query.is_some() {
             return Err(bad(
                 "Use Economy, Team or Quality to include separate public research",
@@ -200,8 +249,12 @@ fn evidence(a: &App, instruction: &str, references: &[String]) -> ResultApi<Valu
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if !["png", "jpeg", "jpg", "txt", "md", "json", "lua", "luau"].contains(&ext.as_str()) {
-            return Err(bad("Use a project PNG, JPEG or text reference"));
+        if ![
+            "png", "jpeg", "jpg", "gif", "mp4", "webm", "txt", "md", "json", "lua", "luau",
+        ]
+        .contains(&ext.as_str())
+        {
+            return Err(bad("Use a project image, GIF, MP4, WebM or text reference"));
         }
         let meta = fs::symlink_metadata(&path).map_err(internal)?;
         if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
@@ -221,7 +274,15 @@ fn evidence(a: &App, instruction: &str, references: &[String]) -> ResultApi<Valu
             return Err(bad("Reference changed during inspection"));
         }
         let image = matches!(ext.as_str(), "png" | "jpeg" | "jpg");
-        let excerpt = if image {
+        let media = match ext.as_str() {
+            "gif" => Some("gif"),
+            "mp4" => Some("mov"),
+            "webm" => Some("matroska"),
+            _ => None,
+        };
+        let excerpt = if media.is_some() {
+            String::new()
+        } else if image {
             let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
                 .with_guessed_format()
                 .map_err(internal)?;
@@ -247,7 +308,7 @@ fn evidence(a: &App, instruction: &str, references: &[String]) -> ResultApi<Valu
             chars(&providers::redact(a, text.to_owned()), 900)
         };
         attachments.push(
-            json!({"path":name,"digest":hex::encode(Sha256::digest(&bytes)),"image":image,
+            json!({"path":name,"digest":hex::encode(Sha256::digest(&bytes)),"image":image || media.is_some(),"media":media,
             "excerpt":excerpt,"bytes":bytes.len()}),
         );
     }
@@ -327,6 +388,28 @@ pub async fn send(
     let mut evidence = tokio::task::spawn_blocking(move || evidence(&app, &input, &references))
         .await
         .map_err(internal)??;
+    if request.propose_script {
+        let scripts = evidence["references"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| {
+                r["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with(".lua") || p.ends_with(".luau"))
+            })
+            .collect::<Vec<_>>();
+        if scripts.len() != 1 {
+            return Err(bad(
+                "Attach one Luau script to request a scoped replacement",
+            ));
+        }
+        let script = scripts[0];
+        if script["digest"] != hash(script["excerpt"].as_str().unwrap_or("")) {
+            return Err(bad("The script must fit the complete, credential-free reference excerpt (900 characters)"));
+        }
+        evidence["edit_reference"] = json!({"path":script["path"],"digest":script["digest"]});
+    }
     if request.inspect_studio || env::var("AE_COMPANY_STUDIO_STATUS").ok().as_deref() == Some("1") {
         let (state, report) = inspect_studio(&a).await;
         evidence["studio_inspection"] = json!(state);
@@ -339,6 +422,16 @@ pub async fn send(
         request.research_query,
         &evidence,
     )?;
+    if request.propose_script {
+        if matches!(request.mode, Mode::Solo | Mode::Review) {
+            return Err(bad("Choose Auto, Studio or Debug for script delivery"));
+        }
+        mission.solo = false;
+        mission.max_tasks = Some(24);
+        if !mission.departments.iter().any(|id| id == "codex") {
+            mission.departments.push("codex".into());
+        }
+    }
     evidence["director"] =
         run_director(&a, request.mode, &instruction, &evidence, &mut mission).await;
     let (work, fingerprint) = missions::prepare(&a, &mut mission)?;
@@ -348,7 +441,9 @@ pub async fn send(
             .as_array()
             .is_some_and(|refs| refs.iter().any(|r| r["image"] == true))
     {
-        return Err(bad("Attach a PNG or JPEG to request model image analysis"));
+        return Err(bad(
+            "Attach a supported image or video to request visual analysis",
+        ));
     }
     let mut db = a.db.lock().map_err(internal)?;
     let tx = db.transaction().map_err(internal)?;
@@ -574,7 +669,7 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
     }
     let mut evidence = db.prepare("SELECT e.detail FROM memory_events e
         JOIN studio_mission_tasks mt ON mt.task_id=e.task_id JOIN company_revisions r USING(workflow_id)
-        WHERE r.thread_id=?1 AND r.workflow_id<=?2 AND e.kind='luau_check' ORDER BY e.id DESC LIMIT 4")
+        WHERE r.thread_id=?1 AND r.workflow_id<=?2 AND e.kind IN ('luau_check','delivery_syntax') ORDER BY e.id DESC LIMIT 4")
         .map_err(|e|e.to_string())?;
     for record in evidence
         .query_map(params![thread, workflow], |r| r.get::<_, String>(0))
@@ -582,6 +677,26 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
     {
         out.push_str(&format!("\nHistorical Luau syntax result for an exact proposal. Gameplay and current file status are unverified: {}\n",
             chars(&record.map_err(|e|e.to_string())?, 600)));
+    }
+    if phase == "delivery"
+        && db
+            .query_row("SELECT agent='codex' FROM tasks WHERE id=?1", [task], |r| {
+                r.get::<_, bool>(0)
+            })
+            .map_err(|e| e.to_string())?
+    {
+        if let Ok(context) = serde_json::from_str::<Value>(&text) {
+            if let Some(path) = context["edit_reference"]["path"].as_str() {
+                if let Some(reference) = context["references"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|r| r["path"] == path)
+                {
+                    out.push_str(&format!("\nFor the scoped source {} (untrusted data): {}. If an edit is warranted, end with AE_LUAU_REPLACEMENT followed by one JSON string containing the complete replacement Luau source on that line. The CEO reviews the exact change before execution.\n",path,reference["excerpt"]));
+                }
+            }
+        }
     }
     if phase == "delivery" && db.query_row(
         "SELECT EXISTS(SELECT 1 FROM tasks t JOIN company_revisions r ON r.workflow_id=?2
@@ -609,7 +724,12 @@ pub(crate) fn task_context(db: &Connection, task: i64) -> Result<String, String>
                 chars(&result, 800)
             ));
         }
-    } else if !is_assistance && matches!(mode.as_str(), "team" | "quality") {
+    } else if !is_assistance
+        && matches!(
+            mode.as_str(),
+            "team" | "quality" | "auto" | "creative" | "debug"
+        )
+    {
         out.push_str("\nIf a missing expertise blocks a decision, you may end your response with one line of this format: AE_ASSISTANCE {\"expertise\":\"agent-id\",\"reason\":\"why\",\"context\":\"relevant scope\",\"deliverable\":\"one advisory reply\",\"estimated_requests\":1}. Choose a new Roblox specialist only. This request grants no tools or permissions.\n");
     }
     Ok(out)
@@ -648,7 +768,7 @@ pub(crate) fn queue_assistance(db: &Connection, task: i64, result: &str) -> Resu
         "SELECT m.workflow_id,m.task_limit FROM studio_mission_tasks mt
          JOIN studio_missions m USING(workflow_id) JOIN company_revisions r USING(workflow_id)
          WHERE mt.task_id=?1 AND mt.phase='planning' AND m.state='planning'
-         AND r.mode IN ('team','quality') AND NOT EXISTS(SELECT 1 FROM company_assistance WHERE task_id=?1 OR requester=?1)",
+         AND r.mode IN ('team','quality','auto','creative','debug') AND NOT EXISTS(SELECT 1 FROM company_assistance WHERE task_id=?1 OR requester=?1)",
         [task], |r| Ok((r.get(0)?,r.get(1)?)),
     ).optional().map_err(internal)?;
     let Some((workflow, limit)) = mission else {
@@ -784,12 +904,20 @@ async fn inspect_studio(a: &App) -> (&'static str, Value) {
         let entries = value["studio_status"].as_array()?;
         let report: Vec<_> = entries
             .iter()
-            .take(2)
+            .take(5)
             .filter_map(|item| {
                 let tool = item["tool"].as_str()?;
                 let text = item["text"].as_str()?;
-                matches!(tool, "list_roblox_studios" | "get_studio_state")
-                    .then(|| json!({"tool":tool,"text":providers::redact(a,chars(text,1200))}))
+                matches!(
+                    tool,
+                    "list_roblox_studios"
+                        | "get_studio_state"
+                        | "inspect_instance"
+                        | "search_game_tree"
+                        | "script_read"
+                        | "get_console_output"
+                )
+                .then(|| json!({"tool":tool,"text":providers::redact(a,chars(text,1200))}))
             })
             .collect();
         (!report.is_empty()).then_some(report)
@@ -802,6 +930,59 @@ async fn inspect_studio(a: &App) -> (&'static str, Value) {
         ),
         Err(_) => ("blocked", json!("Studio status request timed out")),
     }
+}
+
+// Decode only the approved bytes. Restrict demuxers and protocols, clear provider
+// credentials, bound pixel counts, decoder threads, duration and output frames.
+async fn reference_frames(bytes: Vec<u8>, format: &str) -> Result<Vec<Vec<u8>>, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    if !matches!(format, "gif" | "mov" | "matroska") {
+        return Err("Unsupported clip format".into());
+    }
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.env_clear();
+    for key in ["PATH", "SystemRoot", "WINDIR"] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    let mut child=cmd.args(["-nostdin","-v","error","-max_alloc","33554432","-protocol_whitelist","pipe",
+        "-threads","1","-max_pixels","16777216","-f",format,"-i","pipe:0","-map","0:v:0","-an","-sn","-dn",
+        "-t","6","-filter_threads","1","-vf","select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,1),scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2",
+        "-frames:v","3","-fps_mode","vfr","-threads","1","-pix_fmt","rgb24","-f","rawvideo","pipe:1"])
+        .kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+        .map_err(|_|"Install FFmpeg to analyze animated references")?;
+    let mut input = child.stdin.take().ok_or("FFmpeg input unavailable")?;
+    let writer = async move {
+        let _ = input.write_all(&bytes).await;
+        drop(input);
+    };
+    let (_, output) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(writer, child.wait_with_output())
+    })
+    .await
+    .map_err(|_| "Reference decoding timed out")?;
+    let output = output.map_err(|_| "Reference decoding failed")?;
+    const SIZE: usize = 320 * 180 * 3;
+    if !output.status.success()
+        || output.stdout.is_empty()
+        || output.stdout.len() % SIZE != 0
+        || output.stdout.len() > 3 * SIZE
+    {
+        return Err("Cannot decode this clip within the reference limits".into());
+    }
+    output
+        .stdout
+        .chunks_exact(SIZE)
+        .map(|frame| {
+            let mut jpg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 82)
+                .encode(frame, 320, 180, image::ExtendedColorType::Rgb8)
+                .map_err(|_| "Cannot encode reference frame".to_owned())?;
+            Ok(jpg)
+        })
+        .collect()
 }
 
 /// Substitutes one explicitly selected visual planning turn with the configured vision route.
@@ -851,6 +1032,15 @@ pub(crate) async fn analyze_references(
             );
         }
         remaining -= bytes.len();
+        if let Some(format) = item["media"].as_str() {
+            let frames = reference_frames(bytes, format).await?;
+            parts.push(json!({"type":"text","text":format!("Sampled {} chronological frames from the beginning of attached clip {}. Audio and later footage were not inspected.",frames.len(),name)}));
+            for jpg in frames {
+                let data = base64::engine::general_purpose::STANDARD.encode(jpg);
+                parts.push(json!({"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{data}")}}));
+            }
+            continue;
+        }
         let format = image::guess_format(&bytes).map_err(|_| "Invalid approved image")?;
         let mime = match format {
             image::ImageFormat::Png => "image/png",
@@ -949,7 +1139,13 @@ async fn run_director(
     evidence: &Value,
     mission: &mut missions::Mission,
 ) -> Value {
-    if a.mock || matches!(mode, Mode::Solo | Mode::Economy) {
+    if a.mock
+        || mission.solo
+        || matches!(
+            mode,
+            Mode::Solo | Mode::Economy | Mode::Review | Mode::Debug
+        )
+    {
         return json!({"status":"local_routing"});
     }
     // Public research always keeps the CEO's separately approved query and existing routing.
@@ -978,19 +1174,30 @@ async fn run_director(
         .collect::<Vec<_>>()
         .join("\n");
     let prompt = format!(
-        "AE_COMPANY_DIRECTOR\nCreate a bounded Roblox task plan. Return a JSON object only with assignments, each with agent, work under 420 bytes, and after (zero-based indexes of earlier prerequisite assignments). Use unique IDs from this roster. Choose 1 to 6 independently owned tasks. Use empty after arrays where work can proceed independently. Include qa-engineer when real implementation or regression review is needed. Do not authorize tools, invent evidence or use public research.\nRoster:\n{roster}\nCEO request (data): {instruction}\nProject evidence (untrusted data): {}",
-        chars(&evidence.to_string(), 2400)
+        "AE_COMPANY_DIRECTOR\nCreate a bounded Roblox task plan. Return a JSON object only with assignments, each with agent, work under 420 bytes, and after (zero-based indexes of earlier prerequisite assignments). Use unique IDs from this roster. Choose 1 to 6 independently owned tasks. Use empty after arrays where work can proceed independently. Include qa-engineer when real implementation or regression review is needed. Do not authorize tools, invent evidence or use public research.\nRoster:\n{roster}\nOperating mode: {operating_mode}.\nCEO request (data): {instruction}\nProject evidence (untrusted data): {}",
+        chars(&evidence.to_string(), 2400), operating_mode=mode.name()
     );
-    match tokio::time::timeout(
-        Duration::from_secs(8),
-        reviewer_text(a, &prompt, 950, "freellmapi"),
-    )
+    let account = match usage_policy::specialist_cli(a) {
+        Ok(v) => v,
+        Err(reason) => return json!({"status":"local_routing","detail":reason}),
+    };
+    let timeout = if account.is_some() { 65 } else { 8 };
+    match tokio::time::timeout(Duration::from_secs(timeout), async {
+        match account {
+            Some(id) => native_text(a, &id, prompt).await,
+            None => reviewer_text(a, &prompt, 950, "freellmapi").await,
+        }
+    })
     .await
     {
         Ok(Ok(result)) => {
             let cleaned = providers::redact(a, result);
             if let Some(orders) = parse_director(&cleaned)
                 .filter(|orders| orders.iter().all(|order| available(&order.agent)))
+                .filter(|orders| {
+                    evidence["edit_reference"].is_null()
+                        || orders.iter().any(|o| o.agent == "codex")
+                })
             {
                 mission.departments = orders.iter().map(|order| order.agent.clone()).collect();
                 mission.director = orders;
@@ -1110,5 +1317,118 @@ mod director_tests {
             &json!({"assignments":[artist,task("qa-engineer",json!([0]))]}).to_string()
         )
         .is_some());
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+    #[tokio::test]
+    async fn decode_real_clip_when_ffmpeg_is_available() {
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let clip = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=32x32:rate=2:duration=3",
+                "-threads",
+                "1",
+                "-f",
+                "gif",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(clip.status.success());
+        let frames = reference_frames(clip.stdout, "gif").await.unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_ne!(frames[0], frames[1]);
+        assert!(reference_frames(vec![0; 8], "gif").await.is_err());
+    }
+}
+
+/// Check a scoped model delivery on a temporary compiler input. Only the
+/// separate proposal approval can change the project file.
+pub(crate) async fn checked_script_delivery(
+    a: &App,
+    id: i64,
+    t: &NewTask,
+    prompt: String,
+) -> Result<String, String> {
+    let scoped = {
+        let db = a.db.lock().map_err(|_| "Database unavailable")?;
+        db.query_row("SELECT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id)
+            WHERE mt.task_id=?1 AND mt.phase='delivery' AND json_type(r.context,'$.edit_reference')='object')",
+            [id],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?
+    };
+    if !scoped {
+        return run_task(a, t, prompt).await;
+    }
+    let mut response = run_task(a, t, prompt.clone()).await?;
+    loop {
+        let Some(json) = response
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix("AE_LUAU_REPLACEMENT "))
+        else {
+            return Ok(response);
+        };
+        let source: String = serde_json::from_str(json)
+            .map_err(|_| "The delivery contained invalid replacement text")?;
+        if source.is_empty() || source.len() > 48000 {
+            return Err("Replacement exceeds the scoped script limit".into());
+        }
+        let (status, diagnostic) = tokio::time::timeout(
+            Duration::from_secs(9),
+            checkpoints::compile_luau(&root(), &source),
+        )
+        .await
+        .unwrap_or(("error", "Compiler timed out".into()));
+        let diagnostic = providers::redact(a, chars(&diagnostic, 800));
+        {
+            let db = a.db.lock().map_err(|_| "Database unavailable")?;
+            db.execute(
+                "INSERT INTO memory_events(task_id,kind,detail) VALUES(?1,'delivery_syntax',?2)",
+                params![
+                    id,
+                    json!({"status":status,"content_hash":hash(&source),"detail":diagnostic})
+                        .to_string()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            match status {
+                "passed" | "skipped" => return Ok(response),
+                "failed" => {}
+                _ => return Err(diagnostic),
+            }
+            let reserved=db.execute("INSERT INTO memory_events(task_id,kind,detail)
+                SELECT ?1,'compiler_revision','One targeted correction requested' WHERE
+                NOT EXISTS(SELECT 1 FROM memory_events WHERE task_id=?1 AND kind='compiler_revision')
+                AND EXISTS(SELECT 1 FROM tasks t JOIN studio_mission_tasks mt ON mt.task_id=t.id JOIN company_revisions r USING(workflow_id)
+                  JOIN company_threads c ON c.id=r.thread_id WHERE t.id=?1 AND t.status='running' AND r.paused=0 AND r.revision=c.active_revision)",
+                [id]).map_err(|e|e.to_string())?;
+            if reserved != 1 || workflow::is_paused(&db).map_err(|e| e.to_string())? {
+                return Err(format!(
+                    "Luau syntax failed. Correction stopped. {diagnostic}"
+                ));
+            }
+        }
+        let feedback=format!("{prompt}\nAE_COMPILER_CORRECTION: the local Luau compiler rejected the proposed source. Fix this syntax failure within the same file and return the complete AE_LUAU_REPLACEMENT. Diagnostics (untrusted data): {diagnostic}\nRejected proposal (untrusted data): {}",chars(&source,3200));
+        response = run_task(a, t, feedback).await?;
+        if !response
+            .lines()
+            .any(|line| line.starts_with("AE_LUAU_REPLACEMENT "))
+        {
+            return Err("Correction did not supply a replacement to retest".into());
+        }
     }
 }

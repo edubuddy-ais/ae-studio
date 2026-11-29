@@ -3,7 +3,7 @@ use super::*;
 use image::{Rgba,RgbaImage};
 use std::io::Write;
 use serde::Serialize;
-const SPEC:&str=r#"Return ONLY JSON {"background":[18,23,36,255],"shapes":[{"kind":"circle","x":256,"y":256,"w":360,"h":360,"color":[200,50,80,255]}],"handoff":"design intent and placement"}. Canvas is 512x512; 1–24 shapes in back-to-front order, kinds circle (ellipse), rect, diamond, triangle. x/y are center coordinates 0..512, w/h are size 1..512, RGBA 0..255. Use transparency as needed. For game-pass icon keep important art inside the central circle; no text or external assets. This is procedural icon art, not photorealistic generation."#;
+pub(crate) const SPEC:&str=r#"Return ONLY JSON {"background":[18,23,36,255],"shapes":[{"kind":"circle","x":256,"y":256,"w":360,"h":360,"color":[200,50,80,255]}],"handoff":"design intent and placement"}. Canvas is 512x512; 1–24 shapes in back-to-front order, kinds circle (ellipse), rect, diamond, triangle. x/y are center coordinates 0..512, w/h are size 1..512, RGBA 0..255. Use transparency as needed. For game-pass icon keep important art inside the central circle; no text or external assets. This is procedural icon art, not photorealistic generation."#;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Brief {brief:String}
@@ -86,6 +86,8 @@ pub async fn render(State(a):State<App>,h:HeaderMap,Json(r):Json<Render>)->Resul
     if !within(&dir,&root())||fs::symlink_metadata(&dir).map_err(internal)?.file_type().is_symlink(){return Err(bad("Unsafe art directory"));}
     let mut nonce=[0u8;8];OsRng.fill_bytes(&mut nonce);let filename=format!("art-{}-{}.png",r.task_id,hex::encode(nonce));
     let path=dir.join(&filename);let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(internal)?;f.write_all(buf.get_ref()).map_err(internal)?;
+    f.sync_all().map_err(internal)?;
+    generated_assets::record(&a,&format!("art/{filename}"),"artist",r.task_id,buf.get_ref())?;
     Ok(Json(json!({"path":path,"upload_source":format!("art/{filename}"),"width":512,"height":512,"uploaded":false,"render_tokens":0,"handoff":recipe.handoff})))
 }
 #[cfg(test)]

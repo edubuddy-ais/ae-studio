@@ -763,9 +763,10 @@ pub async fn run_cli(mut command: Command, prompt: String) -> Result<String, Str
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "Cannot start the official CLI")?;
+    let mut errors = child.stderr.take().ok_or("Cannot open CLI diagnostics")?;
     let mut stdin = child.stdin.take().ok_or("Cannot open CLI input")?;
     let mut stdout = child
         .stdout
@@ -782,8 +783,22 @@ pub async fn run_cli(mut command: Command, prompt: String) -> Result<String, Str
             stdout.read_to_end(&mut output).await?;
             Ok::<_, std::io::Error>(output)
         };
-        let (_, output) =
-            tokio::try_join!(write, read).map_err(|_| "CLI could not process the task")?;
+        let diagnostic=async move {
+            // Drain the pipe without retaining complete logs, paths, or credentials.
+            let mut buf=[0u8;4096];
+            let mut category=None;
+            loop {
+                let n=errors.read(&mut buf).await?;
+                if n==0 {break}
+                let text=String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                if text.contains("proxy connection failed") || text.contains("failed to connect") {category=Some("The CLI could not reach its model provider");}
+                else if text.contains("read-only file system"){category=Some("The CLI could not initialize its local state directory");}
+                else if text.contains("rate limit") || text.contains("usage limit"){category=Some("The CLI reported a provider usage limit");}
+            }
+            Ok::<_,std::io::Error>(category)
+        };
+        let (_, output, reason) =
+            tokio::try_join!(write, read,diagnostic).map_err(|_| "CLI could not process the task")?;
         if output.len() > MAX_OUTPUT as usize {
             return Err("CLI output exceeded the size limit".into());
         }
@@ -793,7 +808,7 @@ pub async fn run_cli(mut command: Command, prompt: String) -> Result<String, Str
             .map_err(|_| "Cannot read CLI exit status")?
             .success()
         {
-            return Err("CLI exited unsuccessfully. Check its official authentication.".into());
+            return Err(reason.unwrap_or("CLI exited unsuccessfully. Check the account and selected model.").into());
         }
         let output = String::from_utf8_lossy(&output);
         if output.trim().is_empty() {

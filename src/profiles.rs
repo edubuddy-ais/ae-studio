@@ -139,3 +139,42 @@ pub async fn remove(
     }
     Ok(Json(json!({"id":id,"state":"removed"})))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mascot {
+    family: String,
+}
+
+pub async fn mascot(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(choice): Json<Mascot>,
+) -> ResultApi<Json<Value>> {
+    auth(&a, &headers)?;
+    assignment(&a, &id).map_err(bad)?;
+    let families = [
+        "default",
+        "claude",
+        "codex",
+        "gemini",
+        "chatgpt",
+        "deepseek",
+        "grok",
+        "astra",
+        "sol",
+        "elevenlabs",
+        "ropilot",
+    ];
+    if !families.contains(&choice.family.as_str()) {
+        return Err(bad("Unknown mascot"));
+    }
+    let db = a.db.lock().map_err(internal)?;
+    db.execute(
+        "INSERT OR REPLACE INTO settings(name,value) VALUES(?1,?2)",
+        params![format!("mascot.{id}"), choice.family],
+    )
+    .map_err(internal)?;
+    Ok(Json(json!({"agent":id,"mascot":choice.family})))
+}

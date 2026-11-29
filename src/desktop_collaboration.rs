@@ -32,6 +32,12 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, max: usize) {
 }
 
 impl Studio {
+    pub(super) fn open_art_review(&mut self, id:i64) {
+        self.collaboration.art_task=Some(id);
+        self.studio_tab=3;
+        self.navigate(3);
+    }
+
     pub(super) fn refresh_collaboration(&mut self) {
         match self.studio_tab {
             3 => {

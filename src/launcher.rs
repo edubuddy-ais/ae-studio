@@ -77,7 +77,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&base)?;
     let profile = base.join("workspace.json");
     let cfg: Workspace = if profile.is_file() {
-        serde_json::from_slice(&fs::read(profile)?)?
+        serde_json::from_slice(&fs::read(&profile)?)?
     } else {
         Workspace::default()
     };
@@ -121,6 +121,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             .env("NEXUS_MOCK", if mock { "1" } else { "0" })
             .env("NEXUS_DATA", &data)
             .env("NEXUS_VAULT", &vault)
+            .env("AE_WORKSPACE_PROFILE", &profile)
             .env("NEXUS_PROJECT", &project)
             .env("NEXUS_KNOWLEDGE", &knowledge)
             .env("NEXUS_PORT", port.to_string())

@@ -10,9 +10,16 @@ pub(super) struct CompanyChat {
     references: String,
     inspect_studio: bool,
     analyze_images: bool,
+    propose_script: bool,
     research: String,
     feedback: String,
     image: Option<(String, egui::TextureHandle)>,
+}
+
+impl CompanyChat {
+    pub(super) fn has_thread(&self) -> bool {
+        self.thread.is_some()
+    }
 }
 
 fn stage_label(value: &str) -> &str {
@@ -41,6 +48,12 @@ impl Studio {
     }
 
     pub(super) fn chat_reply(&mut self, tag: &str, value: &Value) -> bool {
+        if tag == "company_staged" {
+            self.workflow_tab = 2;
+            self.navigate(2);
+            self.notice = format!("Review staged proposal #{}", value["id"]);
+            return true;
+        }
         if tag == "company_thread" {
             let old = self.cache.get(tag);
             if value["thread"].as_i64() == self.chat.thread
@@ -49,9 +62,12 @@ impl Studio {
                 })
             {
                 self.chat.mode = match value["mode"].as_str() {
-                    Some("solo") => 1,
-                    Some("economy") => 2,
+                    Some("solo" | "economy") => 1,
+                    Some("team") => 2,
                     Some("quality") => 3,
+                    Some("creative") => 4,
+                    Some("debug") => 5,
+                    Some("review") => 6,
                     _ => 0,
                 };
             }
@@ -70,6 +86,7 @@ impl Studio {
         self.chat.message.clear();
         self.chat.references.clear();
         self.chat.analyze_images = false;
+        self.chat.propose_script = false;
         self.chat.research.clear();
         self.chat.feedback.clear();
         self.chat.image = None;
@@ -82,7 +99,7 @@ impl Studio {
         let threads = self.data("company_threads");
         let detail = self.data("company_thread");
         skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Team, "Company chat");
+            skin::card_title(ui, Icon::Team, "Project Director");
             ui.horizontal_wrapped(|ui| {
                 ui.label(skin::subtle(format!("Project · {}", self.project_name())));
                 let mut selected = self.chat.thread;
@@ -126,17 +143,28 @@ impl Studio {
                 egui::TextEdit::multiline(&mut self.chat.message)
                     .hint_text(composer)
                     .desired_width(ui.available_width())
-                    .desired_rows(2)
+                    .desired_rows(4)
                     .char_limit(1400),
             );
+            if self.chat.message.is_empty() && !current {
+                ui.horizontal_wrapped(|ui|{
+                    for (label,brief) in [("Improve visuals","Inspect my game and propose improvements to its visuals."),("Review combat","Review the combat system and coordinate animation, VFX and audio improvements."),("Investigate a bug","Help me diagnose a bug in my Roblox project. ")]{
+                        if ui.button(label).clicked(){self.chat.message=brief.into();}
+                    }
+                });
+            }
             ui.collapsing("Reference attachments and public research", |ui| {
                 ui.checkbox(
+                    &mut self.chat.propose_script,
+                    "Request a proposed edit to one attached short Luau script",
+                );
+                ui.checkbox(
                     &mut self.chat.inspect_studio,
-                    "Inspect read-only Studio status",
+                    "Inspect Studio status and configured project reads",
                 );
                 ui.checkbox(
                     &mut self.chat.analyze_images,
-                    "Send attached images to the configured vision reviewer",
+                    "Analyze attached images or the opening frames of a GIF, MP4 or WebM",
                 );
                 ui.label("Project PNG, JPEG or text paths · One per line");
                 ui.add(
@@ -152,7 +180,7 @@ impl Studio {
                 );
             });
             ui.horizontal_wrapped(|ui| {
-                let modes = ["Team","Solo","Economy","Quality"];
+                let modes = ["Auto","Quick","Studio","Deep","Creative","Debug","Review"];
                 egui::ComboBox::from_id_salt("company_operating_mode")
                     .selected_text(modes[self.chat.mode]).show_ui(ui, |ui| {
                         for (id, name) in modes.into_iter().enumerate() {
@@ -164,7 +192,7 @@ impl Studio {
                 if ui.add_enabled_ui(ready, |ui| {
                     skin::button(ui, Icon::Arrow, if current { "Send follow-up" } else { "Send to company" }, true)
                 }).inner.clicked() {
-                    let mode = modes[self.chat.mode].to_ascii_lowercase();
+                    let mode = ["auto","economy","team","quality","creative","debug","review"][self.chat.mode];
                     let paths: Vec<_> = self.chat.references.lines().map(str::trim).filter(|s| !s.is_empty())
                         .map(|s| s.replace('\\', "/")).collect();
                     let query = self.chat.research.trim();
@@ -172,7 +200,7 @@ impl Studio {
                         "instruction":self.chat.message,"mode":mode,
                         "thread":self.chat.thread,"expected_revision":current.then(|| detail["revision"].as_i64()).flatten(),
                         "references":paths,"research_query":(!query.is_empty()).then_some(query),
-                        "inspect_studio":self.chat.inspect_studio,"analyze_images":self.chat.analyze_images
+                        "inspect_studio":self.chat.inspect_studio,"analyze_images":self.chat.analyze_images,"propose_script":self.chat.propose_script
                     })));
                 }
             });
@@ -261,6 +289,7 @@ impl Studio {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(&path);
                     if reference["image"] == true
+                        && reference["media"].is_null()
                         && skin::button(ui, Icon::Image, "Preview reference", false).clicked()
                     {
                         self.preview_chat_image(&path, &txt(reference, "digest"));
@@ -313,18 +342,62 @@ impl Studio {
                                 )));
                             }
                             if let Some(result) = task["result"].as_str() {
-                                ui.label(
-                                    result
+                                pages::result_text(
+                                    ui,
+                                    &result
                                         .lines()
                                         .filter(|line| {
                                             !line.starts_with("AE_ASSISTANCE ")
                                                 && !line.starts_with("AE_QA_REVISION ")
+                                                && !line.starts_with("AE_LUAU_REPLACEMENT ")
                                         })
                                         .collect::<Vec<_>>()
                                         .join("\n"),
                                 );
                             } else {
                                 ui.label(txt(task, "prompt"));
+                            }
+                            if agent == "codex"
+                                && task["phase"] == "delivery"
+                                && detail["state"] == "accepted"
+                            {
+                                if let Some(replacement) = task["result"]
+                                    .as_str()
+                                    .and_then(|s| {
+                                        s.lines()
+                                            .rev()
+                                            .find_map(|l| l.strip_prefix("AE_LUAU_REPLACEMENT "))
+                                    })
+                                    .and_then(|s| serde_json::from_str::<String>(s).ok())
+                                {
+                                    if let Some(path) =
+                                        detail["context"]["edit_reference"]["path"].as_str()
+                                    {
+                                        ui.label(format!("Proposed replacement · {path}"));
+                                        ui.monospace(replacement);
+                                        if ui
+                                            .add_enabled(
+                                                self.pending == 0,
+                                                egui::Button::new("Stage for approval"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.send(
+                                                "company_staged",
+                                                &format!("/v1/company/deliveries/{id}/stage"),
+                                                Some(json!({})),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            if agent == "artist"
+                                && task["phase"] == "delivery"
+                                && state == "completed"
+                                && detail["state"] == "accepted"
+                                && ui.button("Review artwork for rendering").clicked()
+                            {
+                                self.open_art_review(id);
                             }
                             if matches!(state.as_str(), "failed" | "cancelled")
                                 && (detail["state"] == "planning" && task["phase"] == "planning"

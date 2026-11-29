@@ -6,8 +6,8 @@ use eframe::egui::{
 use std::sync::Arc;
 
 pub const TEXT: Color32 = Color32::from_gray(244);
-pub const MUTED: Color32 = Color32::from_gray(173);
-pub const LINE: Color32 = Color32::from_gray(52);
+pub const MUTED: Color32 = Color32::from_rgb(179,183,214);
+pub const LINE: Color32 = Color32::from_rgb(63,63,97);
 pub const GREEN: Color32 = Color32::from_rgb(132, 212, 152);
 pub const AMBER: Color32 = Color32::from_rgb(231, 197, 132);
 pub const RED: Color32 = Color32::from_rgb(241, 147, 147);
@@ -41,17 +41,6 @@ pub enum Icon {
     Sound,
     Clock,
 }
-
-pub const NAV: [Icon; 8] = [
-    Icon::Home,
-    Icon::Team,
-    Icon::Layers,
-    Icon::Cube,
-    Icon::Game,
-    Icon::Brain,
-    Icon::Folder,
-    Icon::Settings,
-];
 
 pub fn configure(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -89,16 +78,16 @@ pub fn configure(ctx: &egui::Context) {
     let v = &mut style.visuals;
     *v = egui::Visuals::dark();
     v.panel_fill = Color32::from_gray(13);
-    v.window_fill = Color32::from_gray(22);
+    v.window_fill = Color32::from_rgb(28,32,52);
     v.window_stroke = Stroke::new(1.0_f32, Color32::from_gray(82));
     v.window_corner_radius = 14.into();
     v.menu_corner_radius = 9.into();
-    v.extreme_bg_color = Color32::from_gray(14);
+    v.extreme_bg_color = Color32::from_rgb(17,20,37);
     v.faint_bg_color = Color32::from_gray(26);
     v.code_bg_color = Color32::from_gray(17);
     v.override_text_color = Some(TEXT);
     v.text_cursor.stroke = Stroke::new(1.3_f32, TEXT);
-    v.selection.bg_fill = Color32::from_gray(63);
+    v.selection.bg_fill = Color32::from_rgb(76,65,134);
     v.selection.stroke = Stroke::new(1.0_f32, TEXT);
     v.widgets.noninteractive.bg_fill = Color32::from_gray(24);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
@@ -108,8 +97,8 @@ pub fn configure(ctx: &egui::Context) {
         (&mut v.widgets.active, 69, 190, 255),
         (&mut v.widgets.open, 46, 125, 247),
     ] {
-        widget.bg_fill = Color32::from_gray(fill);
-        widget.weak_bg_fill = Color32::from_gray(fill);
+        widget.bg_fill = Color32::from_rgb(fill,fill+1,fill+22);
+        widget.weak_bg_fill = widget.bg_fill;
         widget.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(border));
         widget.fg_stroke = Stroke::new(1.2_f32, Color32::from_gray(text));
         widget.corner_radius = 7.into();
@@ -184,7 +173,7 @@ fn panel_shapes(rect: Rect, radius: u8, level: f32, outline: u8) -> Shape {
     let surface = gradient(rect, radius as f32, |p| {
         let x = ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
         let y = ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        Color32::from_gray((15.0 + level + 9.0 * (1.0 - y) + 4.0 * (1.0 - x)) as u8)
+        { let l=(level+11.0*(1.0-y)+5.0*(1.0-x)) as u8; Color32::from_rgb(23+l,26+l,44+l) }
     });
     Shape::Vec(vec![
         Shape::mesh(surface),
@@ -302,14 +291,14 @@ fn painted_button(
             p.add(gradient(r, 9.0, |p| {
                 let y = (p.y - r.top()) / r.height();
                 let x = (p.x - r.left()) / r.width();
-                Color32::from_gray(
-                    (45.0 + 69.0 * (y - 0.42).abs() + 34.0 * (x - 0.42).abs() + level) as u8,
-                )
+                let l=(12.0*y+20.0*(1.0-x)+level) as u8;
+                Color32::from_rgb(55+l,51+l,105+l)
+
             }));
             p.rect_stroke(
                 r,
                 9,
-                Stroke::new(1.0_f32, Color32::from_gray(173)),
+                Stroke::new(1.0_f32, Color32::from_rgb(179,183,214)),
                 StrokeKind::Inside,
             );
             line(
@@ -322,7 +311,7 @@ fn painted_button(
             p.add(gradient(r, 8.0, |p| {
                 let y = (p.y - r.top()) / r.height();
                 let x = (p.x - r.left()) / r.width();
-                Color32::from_gray((229.0 - 57.0 * y + 16.0 * x + hovered * 8.0).min(255.0) as u8)
+                { let l=(22.0*(1.0-y)+10.0*x+6.0*hovered)as u8; Color32::from_rgb(156+l,145+l,214+l) }
             }));
             p.rect_stroke(
                 r,
@@ -517,13 +506,8 @@ pub fn metal_texture(ctx: &egui::Context) -> TextureHandle {
         for xi in 0..w {
             let x = xi as f32 / w as f32;
             let y = yi as f32 / h as f32;
-            let ribbon = (y - (1.28 - 0.35 * x - 0.13 * x * x)) / 0.026;
-            let edge = (y - (1.12 - 0.14 * x - 0.14 * x * x)) / 0.008;
-            let sheen = 75.0 * (-ribbon * ribbon).exp() + 33.0 * (-edge * edge).exp();
-            let reflection = (x * 3.0 - 1.4).sin().abs() * 0.5 + 0.5;
-            let grain = ((xi * 23 + yi * 59 + (xi ^ yi) * 7) % 19) as f32 / 10.0;
-            let light = 12.0 + 11.0 * (1.0 - y) * (1.0 - x * 0.6) + sheen * reflection + grain;
-            pixels.push(Color32::from_gray(light as u8));
+            let glow=(1.0-(x*0.95+y*0.65)).max(0.0);
+            pixels.push(Color32::from_rgb((12.+11.*glow) as u8,(16.+9.*glow) as u8,(31.+22.*glow) as u8));
         }
     }
     ctx.load_texture(

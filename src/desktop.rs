@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[path = "desktop_office.rs"]
+mod office;
 #[path = "desktop_home.rs"]
 mod home;
 #[path = "desktop_company.rs"]
@@ -23,15 +25,11 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-const PAGES: [&str; 8] = [
-    "Overview",
-    "Agents",
-    "Workflow",
-    "Studio",
-    "Playtesting",
-    "Second Brain",
-    "Library",
-    "Settings",
+// Existing tool views retain their route IDs for deep links and project history.
+const PAGES: [(usize, Icon, &str); 7] = [
+    (0, Icon::Home, "Home"), (9, Icon::Folder, "Projects"), (8, Icon::Cube, "Company"),
+    (1, Icon::Team, "My Team"), (5, Icon::Brain, "Knowledge"), (6, Icon::Image, "Assets"),
+    (7, Icon::Settings, "Settings"),
 ];
 const LEADS: [&str; 3] = ["claude", "codex", "gemini"];
 const SPECIALISTS: [&str;15] = ["freellmapi-light","vfx-designer","sfx-designer","researcher","artist","game-designer","qa-engineer","performance-engineer","level-designer","security-engineer","technical-artist","economy-designer","creative-director","narrative-designer","release-manager"];
@@ -118,7 +116,10 @@ fn pretty(v: &Value) -> String {
 }
 struct Studio {
     ctx: egui::Context,
+    office: office::Office,
+    office_sync: Option<Instant>,
     metal: egui::TextureHandle,
+    night: Option<egui::TextureHandle>,
     concept: Option<egui::TextureHandle>,
     sprites: [egui::TextureHandle; 3],
     new_task_open: bool,
@@ -128,6 +129,8 @@ struct Studio {
     search_input: String,
     diagnostics_open: bool,
     inventory_project: String,
+    next_project:String,
+    next_vault:String,
     studio_tab: usize,
     page_transition: Option<Instant>,
     tx: mpsc::Sender<Request>,
@@ -151,6 +154,9 @@ struct Studio {
     playtest_device: usize,
     library_selection: Option<String>,
     library_preview: Option<egui::TextureHandle>,
+    generated_selection:Option<i64>,
+    generated_preview:Option<egui::TextureHandle>,
+    generated_destination:String,
     reuse_selection: Option<i64>,
     reuse_destination: String,
     playtest_preview: Option<(String, i64, egui::TextureHandle)>,
@@ -218,9 +224,12 @@ impl Studio {
         let (tx, rx) = network(key, port, ctx.clone());
         let (tool_tx, tool_rx) = mpsc::channel();
         let mut s = Self {
+            office: office::Office::new(&ctx),
+            office_sync: None,
             ctx,
             metal,
             sprites,
+            night:skin::texture(&cc.egui_ctx,"studio-night",include_bytes!("desktop_assets/studio-night.jpg")),
             concept,
             new_task_open: false,
             new_task_pending: false,
@@ -229,6 +238,7 @@ impl Studio {
             search_input: String::new(),
             diagnostics_open: false,
             inventory_project: String::new(),
+            next_project:String::new(),next_vault:String::new(),
             studio_tab: 0,
             page_transition: None,
             tx,
@@ -253,6 +263,7 @@ impl Studio {
             playtest_device: 0,
             library_selection: None,
             library_preview: None,
+            generated_selection:None,generated_preview:None,generated_destination:String::new(),
             reuse_selection: None,
             reuse_destination: String::new(),
             playtest_preview: None,
@@ -411,6 +422,14 @@ impl Studio {
                         self.ai_settings_draft = None;
                         self.cache.insert("ai_settings".into(), v);
                         self.notice = "AI models and request budgets saved".into();
+                    } else if r.tag=="workspace_saved" {
+                        self.notice="Workspace saved. Reopen Ae Studio to switch projects.".into();
+                    } else if r.tag == "verified_loaded" || r.tag=="verified_archived" {
+                        if v["id"]==self.verified_id {
+                            self.verified_md=txt(&v,"markdown");
+                            self.verified_revision=if r.tag=="verified_loaded"{txt(&v,"revision")}else{String::new()};
+                            self.notice=if r.tag=="verified_loaded"{"Verified note loaded"}else{"Archived the reviewed revision"}.into();
+                        }
                     } else if r.tag == "verified_saved" {
                         if v["id"] == self.verified_id {
                             self.verified_revision = txt(&v, "revision");
@@ -450,6 +469,12 @@ impl Studio {
                                 self.send("inventory", "/v1/project/scan", None);
                             }
                         }
+                        if r.tag=="agents" {
+                            self.office.families=v.as_array().into_iter().flatten().filter_map(|a|{
+                                Some((a["id"].as_str()?.to_owned(),office::FAMILIES.iter().position(|f|Some(*f)==a["mascot"].as_str())?))
+                            }).collect();
+                        }
+                        if r.tag == "tasks" { self.office_sync = Some(Instant::now()); }
                         self.cache.insert(r.tag, v);
                     }
                 }
@@ -721,6 +746,7 @@ impl eframe::App for Studio {
         {
             self.refresh()
         }
+        if minimized { return; }
         self.shell(ctx);
         self.dialogs(ctx);
         let animated = self.page == 1

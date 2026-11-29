@@ -140,8 +140,8 @@ pub async fn save(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Add {
-    destination: String,
-    digest: String,
+    pub(crate) destination: String,
+    pub(crate) digest: String,
 }
 
 pub async fn add(
@@ -166,7 +166,11 @@ pub async fn add(
     }
     let db = a.db.lock().map_err(internal)?;
     assets::require_idle(&db)?;
-    let path = assets::project_path(&a, &request.destination)?;
+    copy_new(&a, &request, &ext, &bytes)
+}
+
+pub(crate) fn copy_new(a: &App, request: &Add, ext: &str, bytes: &[u8]) -> ResultApi<Json<Value>> {
+    let path = assets::project_path(a, &request.destination)?;
     if kind(&path)? != ext {
         return Err(bad("Destination must use the saved file format"));
     }

@@ -1,6 +1,8 @@
 # Ae Studio v0.5 quick start (Windows)
 
-This archive contains source, not a precompiled Windows installer. It includes the earlier backend and knowledge pack, new native desktop code, and optional Python helpers. First run in mock mode, which sends no AI requests or game edits. The UI is deliberately simpler than the concept art. The Rust build has not been validated in the packaging environment.
+Open AeStudio and use **Home** to send a prompt to the Project Director. Connect your models in **Settings**. In a launcher session, **Projects → Open another project** selects an existing Roblox project and Obsidian vault for the next launch. **Company** shows employee activity and **My Team** explains their responsibilities. Open **Settings → Advanced workflow tools** for manual assignments and file approvals.
+
+Use a disposable workspace to verify integrations. Local file compilation, model reviews and actual Studio gameplay tests have different evidence. A model connection requires a working inference request in addition to account sign-in.
 
 ## 1. Build and test
 

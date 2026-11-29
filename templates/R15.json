@@ -1,0 +1,43 @@
+{
+  "rig": {
+    "type": "R15",
+    "pose_keys": [
+      {
+        "frame": 1,
+        "bone": "RightUpperArm",
+        "rotation_degrees": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "frame": 8,
+        "bone": "RightUpperArm",
+        "rotation_degrees": [
+          -12,
+          0,
+          0
+        ]
+      },
+      {
+        "frame": 18,
+        "bone": "RightUpperArm",
+        "rotation_degrees": [
+          46,
+          0,
+          0
+        ]
+      },
+      {
+        "frame": 30,
+        "bone": "RightUpperArm",
+        "rotation_degrees": [
+          0,
+          0,
+          0
+        ]
+      }
+    ]
+  }
+}

@@ -6,6 +6,9 @@ mode,path=args; out=pathlib.Path(path).resolve()
 if out.exists():raise FileExistsError(out)
 if mode=='inspect':
     result={'objects':[{'name':o.name,'type':o.type,'vertices':len(o.data.vertices) if o.type=='MESH' else None,'polygons':len(o.data.polygons) if o.type=='MESH' else None} for o in bpy.context.scene.objects],'actions':[a.name for a in bpy.data.actions],'frame_range':[bpy.context.scene.frame_start,bpy.context.scene.frame_end]}
+    result['rigs']=[{'armature':o.name,'bones':{b.name:b.parent.name if b.parent else None for b in o.data.bones},
+                     'bound_meshes':[m.name for m in bpy.context.scene.objects if m.type=='MESH' and any(mod.type=='ARMATURE' and mod.object==o for mod in m.modifiers)]}
+                    for o in bpy.context.scene.objects if o.type=='ARMATURE']
     out.write_text(json.dumps(result,indent=2),encoding='utf-8')
 elif mode=='preview' and out.suffix.lower()=='.json':
     # Small sampled, material-color triangle snapshot. Not a textured render.

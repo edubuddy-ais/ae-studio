@@ -149,7 +149,10 @@ fn build(m:&Mission)->Result<Vec<Work>,String> {
         let mut deps=vec![final_plan];
         if let Some((_,i))=plan.iter().rev().find(|x|x.0==a) {if !deps.contains(i){deps.push(*i);}}
         if a=="codex" {for i in &outputs {if !deps.contains(i){deps.push(*i);}}}
-        let i=add(a,"delivery",format!("{} The boss approved the shared plan. Produce concrete implementation proposals, asset specifications or code snippets within your assignment; do not redo another department. Give exact integration handoff, acceptance checks and unverified assumptions. No live tools or claims of executed edits.",role_scope(a)),deps,None);
+        let artwork = a == "artist" && ["icon","decal","thumbnail","ui graphic"].iter().any(|word| brief.to_lowercase().contains(word));
+        let i=if artwork {
+            add(a,"delivery",format!("Design original Roblox UI graphic for the approved company plan. {}",crate::artist::SPEC),deps,None)
+        } else {add(a,"delivery",format!("{} The boss approved the shared plan. Produce concrete implementation proposals, asset specifications or code snippets within your assignment; do not redo another department. Give exact integration handoff, acceptance checks and unverified assumptions. No live tools or claims of executed edits.",role_scope(a)),deps,None)};
         outputs.push(i);
     }
     // Selected quality specialists review actual available handoffs in delivery order.

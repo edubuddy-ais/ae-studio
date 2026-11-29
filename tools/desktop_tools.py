@@ -31,6 +31,39 @@ def blender(scene,mode):
     if not out.is_file():raise RuntimeError('Blender did not create requested output')
     return {'path':str(out),'mode':mode}
 
+def company_reads(spec, discovered, allowed):
+    """Use only read calls explicitly configured for this workspace and discovered today."""
+    approved = spec.get('companyInspection', {})
+    if not approved:
+        return []
+    project = os.environ.get('NEXUS_PROJECT')
+    scope = approved.get('project')
+    if not project or not isinstance(scope, str) or not pathlib.Path(scope).is_absolute():
+        return []
+    if pathlib.Path(project).resolve() != pathlib.Path(scope).resolve():
+        return []
+    reads = []
+    types = {'string': str, 'boolean': bool, 'integer': int, 'number': (int, float)}
+    for call in approved.get('reads', [])[:3]:
+        name = call.get('tool')
+        args = call.get('arguments', {})
+        if name not in {'inspect_instance', 'search_game_tree', 'script_read', 'get_console_output'} or name not in allowed:
+            continue
+        schema = discovered.get(name, {})
+        if schema.get('type') != 'object' or not isinstance(args, dict):
+            continue
+        props = schema.get('properties', {})
+        if not set(schema.get('required', [])).issubset(args) or not set(args).issubset(props):
+            continue
+        if len(json.dumps(args)) > 1500 or any(
+            props[k].get('type') not in types or not isinstance(v, types[props[k]['type']])
+            or isinstance(v, bool) and props[k]['type'] != 'boolean'
+            or 'enum' in props[k] and v not in props[k]['enum'] for k, v in args.items()
+        ):
+            continue
+        reads.append((name, args))
+    return reads
+
 def mcp(mode,server,filename=None):
     spec=json.loads(CONFIG.read_text(encoding='utf-8-sig'))['mcpServers'][server]
     # No agent chooses these arguments. The owner supplies and approves the entire call file.
@@ -41,16 +74,22 @@ def mcp(mode,server,filename=None):
             found=c.request('tools/list',{},timeout=1.25).get('tools',[])
             discovered={tool['name']:tool.get('inputSchema',{}) for tool in found}
             allowed=set(spec.get('allowedTools',[]))
+            calls=[]
             for name in ('list_roblox_studios','get_studio_state'):
                 schema=discovered.get(name)
                 if name not in allowed or not isinstance(schema,dict) or schema.get('type')!='object' or schema.get('required'):
                     continue
-                result=c.request('tools/call',{'name':name,'arguments':{}},timeout=1.25)
+                calls.append((name,{}))
+            calls.extend(company_reads(spec,discovered,allowed))
+            for name,args in calls:
+                result=c.request('tools/call',{'name':name,'arguments':args},timeout=1.25)
+                if result.get('isError'):
+                    continue
                 text=[item['text'] for item in result.get('content',[]) if isinstance(item,dict) and item.get('type')=='text' and isinstance(item.get('text'),str)]
                 if isinstance(result.get('structuredContent'),dict):
                     text.append(json.dumps(result['structuredContent'],ensure_ascii=False))
                 if text:
-                    observed.append({'tool':name,'text':'\n'.join(text)[:3000]})
+                    observed.append({'tool':name,'text':'\n'.join(text)[:1100]})
             if not observed:
                 raise ValueError('No allowlisted Roblox Studio status tool with a compatible schema returned textual evidence')
             return {'studio_status':observed}

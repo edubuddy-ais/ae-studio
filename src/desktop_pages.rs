@@ -78,7 +78,7 @@ fn parse_value(text: &str) -> Option<Value> {
         .filter(|v| v.is_array() || v.is_object())
 }
 
-fn result_text(ui: &mut Ui, text: &str) {
+pub(super) fn result_text(ui: &mut Ui, text: &str) {
     if text.is_empty() {
         ui.label(skin::subtle("No result yet."));
     } else if let Some(value) = parse_value(text) {
@@ -135,40 +135,32 @@ fn result_text(ui: &mut Ui, text: &str) {
 
 impl Studio {
     pub(super) fn agents(&mut self, ui: &mut Ui) {
-        skin::page_title(
-            ui,
-            Icon::Team,
-            "Agents",
-            "Assign development tasks and monitor the team",
-        );
-        let tasks = self.data("tasks");
-        let roster = self.data("agents");
-        self.academy_panel(ui);
-        skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Team, "Team activity");
-            for agent in roster.as_array().into_iter().flatten() {
-                let id = txt(agent,"id");
-                let name = agent["name"].as_str().unwrap_or_else(||agent_label(&id));
-                let relevant: Vec<_> = tasks.as_array().into_iter().flatten().filter(|task| task["agent"]==id).collect();
-                let active = relevant.iter().find(|task| matches!(task["status"].as_str(),Some("running"|"external_running"|"cancelling")));
-                let completed = relevant.iter().filter(|task| matches!(task["status"].as_str(), Some("completed"|"approved"))).count();
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(skin::heading(name,14.0));
-                    let label = active.map(|task| status_label(task["status"].as_str().unwrap_or(""))).unwrap_or("Idle");
-                    ui.label(label);
-                    ui.label(skin::subtle(format!("{completed} recent results")));
-                    if let Some(task) = active {
-                        ui.label(skin::subtle(short(task["prompt"].as_str().unwrap_or(""),110)));
-                        if skin::button(ui,Icon::Search,"Inspect",false).clicked() {
-                            self.selected = task["id"].as_i64().unwrap_or_default();
-                            self.workflow_tab = 0;
-                            self.navigate(2);
+        skin::page_title(ui,Icon::Team,"My Team","Employees, responsibilities and recent work");
+        let tasks=items(&self.data("tasks"));
+        let roster=items(&self.data("agents"));
+        let cols=((ui.available_width()/250.) as usize).clamp(1,4);
+        for row in roster.chunks(cols) {
+            ui.columns(cols, |columns|{
+                for (a,ui) in row.iter().zip(columns) {
+                    let id=txt(a,"id");
+                    ui.push_id(&id,|ui|skin::card(ui,|ui|{
+                        ui.set_min_height(118.);
+                        ui.horizontal(|ui|{
+                            let (r,_)=ui.allocate_exact_size(Vec2::splat(42.),egui::Sense::hover());
+                            self.office.portrait(ui.painter(),r,&id,0,0);
+                            ui.label(skin::heading(a["name"].as_str().unwrap_or(agent_label(&id)),15.));
+                        });
+                        ui.label(skin::subtle(a["description"].as_str().or(a["instructions"].as_str()).unwrap_or("")));
+                        ui.label(skin::subtle(format!("{} · {}",office::department(&id),agent_label(a["route"].as_str().unwrap_or("")))));
+                        if let Some(t)=tasks.iter().find(|t|t["agent"]==id){
+                            ui.label(format!("Latest task · {}",status_label(t["status"].as_str().unwrap_or(""))));
                         }
-                    }
-                });
-            }
-        });
+                        if ui.button("Inspect employee").clicked(){self.office.selected=id.clone();self.office.follow=true;self.navigate(8);}
+                    }));
+                }
+            });
+        }
+        ui.collapsing("Ae Studio Academy", |ui|self.academy_panel(ui));
     }
 
     pub(super) fn specialists(&mut self, ui: &mut Ui) {
@@ -692,6 +684,12 @@ impl Studio {
             ui.label(skin::subtle(
                 "Process a trusted Blender scene or a declarative model file.",
             ));
+            ui.horizontal(|ui|{
+                ui.label("Rig templates");
+                for style in ["R6","R15"]{
+                    if ui.button(style).clicked(){self.scene=format!("templates/{style}.json");}
+                }
+            });
             input(
                 ui,
                 &mut self.scene,
@@ -1081,7 +1079,7 @@ impl Studio {
         skin::page_title(
             ui,
             Icon::Brain,
-            "Second Brain",
+            "Knowledge",
             "Search the project vault, review handoffs and share skills",
         );
         tabs(
@@ -1141,6 +1139,14 @@ impl Studio {
                 if input(ui, &mut self.verified_id, "Note ID").changed() {
                     self.verified_revision.clear();
                 }
+                ui.horizontal_wrapped(|ui|{
+                    if ui.add_enabled(!self.verified_id.is_empty() && self.pending==0,egui::Button::new("Load current revision")).clicked(){
+                        self.send("verified_loaded",&format!("/v1/memory/verified/{}",self.verified_id),None);
+                    }
+                    if ui.add_enabled(!self.verified_revision.is_empty() && self.pending==0,egui::Button::new("Archive this revision")).clicked(){
+                        self.send("verified_archived",&format!("/v1/memory/verified/{}/archive",self.verified_id),Some(json!({"expected":self.verified_revision})));
+                    }
+                });
                 ui.add(egui::TextEdit::multiline(&mut self.verified_md).hint_text("Verified finding and evidence").desired_rows(5).desired_width(ui.available_width()));
                 if skin::button(ui, Icon::Check, "Save verified note", true).clicked() {
                     let expected = (!self.verified_revision.is_empty()).then_some(&self.verified_revision);
@@ -1339,7 +1345,7 @@ impl Studio {
         skin::page_title(
             ui,
             Icon::Folder,
-            "Library",
+            "Assets",
             "Browse the models, textures, scripts and references in your project",
         );
         skin::card(ui, |ui| {
@@ -1354,6 +1360,7 @@ impl Studio {
             });
         });
         let files = items(&self.data("inventory"));
+        self.generated_library(ui);
         self.reusable_library(ui, &files);
         let width = ui.available_width();
         if width >= 720.0 {
@@ -1368,6 +1375,36 @@ impl Studio {
             self.asset_list(ui, &files);
             self.asset_detail(ui, &files);
         }
+    }
+
+    fn generated_library(&mut self,ui:&mut Ui){
+        let assets=self.data("generated");
+        if !assets.as_array().is_some_and(|v|!v.is_empty()){return;}
+        skin::card(ui,|ui|{
+            skin::card_title(ui,Icon::Image,"Generated by your team");
+            egui::ComboBox::from_id_salt("generated_assets").selected_text("Choose a render").show_ui(ui,|ui|{
+                let needle=self.filter.to_lowercase();
+                for asset in assets.as_array().into_iter().flatten(){
+                    let name=format!("{} · {} · {}",agent_label(asset["owner"].as_str().unwrap_or("")),txt(asset,"source"),txt(asset,"created"));
+                    if !name.to_lowercase().contains(&needle){continue;}
+                    let id=asset["id"].as_i64();
+                    if ui.selectable_label(self.generated_selection==id,name).clicked(){
+                        self.generated_selection=id;
+                        let path=PathBuf::from(txt(asset,"path"));
+                        self.generated_preview=if path.extension().is_some_and(|e|e=="png"){path.parent().zip(path.file_name()).and_then(|(dir,file)|self.load_local_image(dir,Path::new(file)))}else{None};
+                        self.generated_destination=path.file_name().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
+                    }
+                }
+            });
+            if let Some(asset)=assets.as_array().into_iter().flatten().find(|a|a["id"].as_i64()==self.generated_selection){
+                ui.label(txt(asset,"source"));
+                if let Some(tex)=&self.generated_preview{ui.image((tex.id(),Vec2::splat(160.)));}
+                input(ui,&mut self.generated_destination,"New project file");
+                if ui.add_enabled(self.pending==0 && !self.generated_destination.is_empty(),egui::Button::new("Export copy to project")).clicked(){
+                    self.send("reusable_added",&format!("/v1/library/generated/{}/export",asset["id"]),Some(json!({"digest":asset["digest"],"destination":self.generated_destination})));
+                }
+            }
+        });
     }
 
     fn reusable_library(&mut self, ui: &mut Ui, files: &[Value]) {

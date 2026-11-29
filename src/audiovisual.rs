@@ -155,6 +155,8 @@ pub async fn render(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(inpu
     let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(internal)?;
     f.write_all(&wave).map_err(internal)?;
     let source = format!("sfx/{}", path.file_name().unwrap_or_default().to_string_lossy());
+    f.sync_all().map_err(internal)?;
+    generated_assets::record(&a,&source,"sfx-designer",id,&wave)?;
     Ok(Json(json!({"workflow":id,"path":path,"upload_source":source,"format":"WAV PCM mono 22050 Hz","duration":(wave.len()-44) as f64/(RATE*2) as f64,"cue_count":r.cues.len(),"ai_tokens_for_render":0,"uploaded":false,"plan_hash":input.plan_hash})))
 }
 
