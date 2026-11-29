@@ -49,6 +49,7 @@ fn load(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
 }
 pub(super) struct Office {
     scene: egui::TextureHandle,
+    sunset_scene: egui::TextureHandle,
     atlases: Vec<egui::TextureHandle>,
     pub selected: String,
     pub families: HashMap<String, usize>,
@@ -70,6 +71,7 @@ impl Office {
                 "company-office",
                 include_bytes!("desktop_assets/company-office.jpg"),
             ),
+            sunset_scene:load(ctx,"office-sunset",include_bytes!("desktop_assets/office-sunset.jpg")),
             atlases: ART
                 .iter()
                 .enumerate()
@@ -377,15 +379,25 @@ impl Studio {
         let origin = view.center() - focus.to_vec2() * scale + self.office.pan;
         let point = |x, y| origin + Vec2::new(x, y) * scale;
         p.image(
-            self.office.scene.id(),
+            self.office.sunset_scene.id(),
             Rect::from_min_max(origin, point(800., 456.)),
             Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
             Color32::WHITE,
         );
+        if self.evening > 0.0 {
+            p.image(self.office.scene.id(),Rect::from_min_max(origin,point(800.,456.)),
+                Rect::from_min_max(Pos2::ZERO,egui::pos2(1.,1.)),Color32::from_white_alpha((self.evening*255.0) as u8));
+        }
+        if self.evening > 0.01 {
+            let alpha = (self.evening * 245.) as u8;
+            p.circle_filled(point(671.,24.),13.*scale,Color32::from_rgba_unmultiplied(247,221,250,alpha));
+            p.circle_filled(point(668.,21.),3.*scale,Color32::from_rgba_unmultiplied(210,176,225,alpha));
+            p.circle_filled(point(675.,28.),2.*scale,Color32::from_rgba_unmultiplied(217,187,230,alpha));
+        }
         p.text(
             point(53., 17.),
             Align2::LEFT_CENTER,
-            "Ae   /   STUDIO",
+            "DRZ   /   COLLECTIVE",
             skin::font(15. * scale, true),
             Color32::WHITE,
         );

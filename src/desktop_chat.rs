@@ -141,7 +141,7 @@ impl Studio {
             let composer = if self.chat.thread.is_some() {
                 "Send a correction or follow-up for this mission"
             } else {
-                "What should Ae Studio work on?"
+                "What should DRZ Collective work on?"
             };
             ui.add(
                 egui::TextEdit::multiline(&mut self.chat.message)

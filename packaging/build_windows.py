@@ -65,10 +65,10 @@ def build(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    setup = output / "AeStudio-Setup.exe"
-    portable = output / f"AeStudio-{version}-portable-x64.zip"
+    setup = output / "DRZCollective-Setup.exe"
+    portable = output / f"DRZCollective-{version}-portable-x64.zip"
     with tempfile.TemporaryDirectory(prefix="ae-package-") as temp:
-        stage = Path(temp) / "Ae Studio"
+        stage = Path(temp) / "DRZ Collective"
         stage.mkdir()
         for name in BINARIES:
             shutil.copyfile(args.binaries / name, stage / name)
@@ -79,6 +79,7 @@ def build(args):
             shutil.copyfile(template, stage / "config" / template.name)
         copy_licenses(args.metadata, stage / "licenses")
         shutil.copyfile(ROOT / "packaging/START-HERE.txt", stage / "START-HERE.txt")
+        shutil.copyfile(ROOT / "src/desktop_assets/drz.ico", stage / "DRZCollective.ico")
         install_runtime(args.python_package or Path(temp) / "python.nupkg", stage / "runtime")
         subprocess.run(
             [args.makensis, f"-DOUTPUT={setup}", f"-DSTAGE={stage}", f"-DVERSION={version}", str(ROOT / "packaging/windows.nsi")],

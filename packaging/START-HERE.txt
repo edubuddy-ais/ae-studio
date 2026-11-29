@@ -1,6 +1,6 @@
-Ae Studio for Windows x64
+DRZ Collective for Windows x64
 
-Open Ae Studio from the Start menu. The package includes the native application,
+Open DRZ Collective from the Start menu. The package includes the native application,
 its local backend, and Python runtime for the bundled tools.
 
 The standard shortcut opens a local workspace. The Mock Workspace shortcut
@@ -8,8 +8,8 @@ opens separate demo data. Settings connects API models or enables the official
 Claude Code and Codex CLIs after sign-in. Roblox Studio and Blender remain
 optional installations for their specific integrations.
 
-Projects and vault notes are kept under %LOCALAPPDATA%\Ae Studio by default.
-To use an existing disposable project and Obsidian vault, close Ae Studio and
+For compatibility with existing installations, projects and vault notes are kept under %LOCALAPPDATA%\Ae Studio by default.
+To use an existing disposable project and Obsidian vault, close DRZ Collective and
 create %LOCALAPPDATA%\Ae Studio\Workspace\workspace.json with the fields
 "project" and "vault". Use JSON file paths with escaped backslashes or forward
 slashes. Paths must identify separate existing directories. For Roblox or ForgeGUI

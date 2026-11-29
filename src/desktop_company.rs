@@ -421,7 +421,7 @@ impl Studio {
 
     pub(super) fn academy_panel(&mut self, ui: &mut Ui) {
         skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Book, "Ae Studio Academy");
+            skin::card_title(ui, Icon::Book, "DRZ Collective Academy");
             ui.collapsing("Agent handbooks", |ui| {
                 let handbook = self.data("handbook");
                 let agents = self.data("agents");

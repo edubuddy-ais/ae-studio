@@ -138,6 +138,17 @@ impl Studio {
         skin::page_title(ui,Icon::Team,"My Team","Employees, responsibilities and recent work");
         let tasks=items(&self.data("tasks"));
         let roster=items(&self.data("agents"));
+        ui.add(egui::TextEdit::singleline(&mut self.team_query).hint_text("Find an employee or department").desired_width(290.));
+        let query=self.team_query.trim().to_lowercase();
+        let roster: Vec<_>=roster.into_iter().filter(|agent|{
+            let id=txt(agent,"id");
+            query.is_empty() || [
+                agent["name"].as_str().unwrap_or(agent_label(&id)),
+                office::department(&id),
+                agent["description"].as_str().unwrap_or(""),
+            ].iter().any(|text|text.to_lowercase().contains(&query))
+        }).collect();
+        if roster.is_empty(){skin::empty(ui,Icon::Team,"No matching employees","Try a name or department.",140.);}
         let cols=((ui.available_width()/250.) as usize).clamp(1,4);
         for row in roster.chunks(cols) {
             ui.columns(cols, |columns|{
@@ -146,8 +157,12 @@ impl Studio {
                     ui.push_id(&id,|ui|skin::card(ui,|ui|{
                         ui.set_min_height(118.);
                         ui.horizontal(|ui|{
-                            let (r,_)=ui.allocate_exact_size(Vec2::splat(42.),egui::Sense::hover());
-                            self.office.portrait(ui.painter(),r,&id,0,0);
+                            let (r,response)=ui.allocate_exact_size(Vec2::splat(48.),egui::Sense::hover());
+                            let frame=if self.animate && response.hovered(){
+                                ui.ctx().request_repaint_after(Duration::from_millis(140));
+                                (ui.input(|i|(i.time*6.) as usize))%4
+                            }else{0};
+                            self.office.portrait(ui.painter(),r,&id,0,frame);
                             ui.label(skin::heading(a["name"].as_str().unwrap_or(agent_label(&id)),15.));
                         });
                         ui.label(skin::subtle(a["description"].as_str().or(a["instructions"].as_str()).unwrap_or("")));
@@ -160,7 +175,7 @@ impl Studio {
                 }
             });
         }
-        ui.collapsing("Ae Studio Academy", |ui|self.academy_panel(ui));
+        ui.collapsing("DRZ Collective Academy", |ui|self.academy_panel(ui));
     }
 
     pub(super) fn specialists(&mut self, ui: &mut Ui) {

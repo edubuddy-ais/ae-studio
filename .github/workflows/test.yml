@@ -60,10 +60,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cannot read package license metadata' }
           python packaging/build_windows.py --binaries target/release --metadata "$env:RUNNER_TEMP/ae-metadata.json" --makensis "$nsis" --output dist
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-          ./tests/install_smoke.ps1 -Installer dist/AeStudio-Setup.exe
+          ./tests/install_smoke.ps1 -Installer dist/DRZCollective-Setup.exe
       - if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_installer))
         uses: actions/upload-artifact@v4
         with:
-          name: AeStudio-Windows-x64
+          name: DRZCollective-Windows-x64
           path: dist/
           if-no-files-found: error

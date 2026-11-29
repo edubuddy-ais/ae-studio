@@ -6,7 +6,7 @@ use eframe::egui::{
 use std::sync::Arc;
 
 pub const TEXT: Color32 = Color32::from_gray(244);
-pub const MUTED: Color32 = Color32::from_rgb(179,183,214);
+pub const MUTED: Color32 = Color32::from_rgb(223,203,223);
 pub const LINE: Color32 = Color32::from_rgb(63,63,97);
 pub const GREEN: Color32 = Color32::from_rgb(132, 212, 152);
 pub const AMBER: Color32 = Color32::from_rgb(231, 197, 132);
@@ -169,11 +169,11 @@ pub fn gradient(rect: Rect, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mes
     mesh
 }
 
-fn panel_shapes(rect: Rect, radius: u8, level: f32, outline: u8) -> Shape {
+fn panel_shapes(base: Color32, rect: Rect, radius: u8, level: f32, outline: u8) -> Shape {
     let surface = gradient(rect, radius as f32, |p| {
         let x = ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
         let y = ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        { let l=(level+11.0*(1.0-y)+5.0*(1.0-x)) as u8; Color32::from_rgb(23+l,26+l,44+l) }
+        { let l=(level+11.0*(1.0-y)+5.0*(1.0-x)) as u8; Color32::from_rgb(base.r().saturating_add(l),base.g().saturating_add(l),base.b().saturating_add(l)) }
     });
     Shape::Vec(vec![
         Shape::mesh(surface),
@@ -201,7 +201,7 @@ pub fn card<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
     let value = contents(&mut frame.content_ui);
     let rect = frame.end(ui).rect;
     if ui.is_rect_visible(rect) {
-        ui.painter().set(paint, panel_shapes(rect, 12, 2.0, 57));
+        ui.painter().set(paint, panel_shapes(ui.visuals().window_fill, rect, 12, 2.0, 57));
     }
     value
 }
@@ -217,7 +217,7 @@ pub fn card_title(ui: &mut Ui, glyph: Icon, label: &str) {
 pub fn page_title(ui: &mut Ui, glyph: Icon, title: &str, description: &str) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(39.0), Sense::hover());
-        ui.painter().add(panel_shapes(r, 9, 15.0, 78));
+        ui.painter().add(panel_shapes(ui.visuals().window_fill, r, 9, 15.0, 78));
         icon(ui.painter(), r.shrink(9.0), glyph, TEXT);
         ui.vertical(|ui| {
             ui.label(heading(title, 31.0));
@@ -321,7 +321,7 @@ fn painted_button(
             );
         } else if !nav || hovered > 0.01 {
             p.add(panel_shapes(
-                r,
+                ui.visuals().window_fill, r,
                 8,
                 level,
                 if nav {
@@ -374,7 +374,7 @@ pub fn tile(ui: &mut Ui, glyph: Icon, title: &str, detail: &str, height: f32) ->
     if ui.is_rect_visible(r) {
         let p = ui.painter();
         p.add(panel_shapes(
-            r,
+            ui.visuals().window_fill, r,
             9,
             9.0 + hover * 16.0,
             (68.0 + hover * 37.0) as u8,
@@ -486,11 +486,15 @@ pub fn texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<TextureH
 }
 
 pub fn cover(p: &egui::Painter, rect: Rect, radius: f32, texture: &TextureHandle) {
+    cover_blend(p, rect, radius, texture, 1.0);
+}
+
+pub fn cover_blend(p: &egui::Painter, rect: Rect, radius: f32, texture: &TextureHandle, opacity: f32) {
     let aspect = rect.width() / rect.height();
     let image_aspect = texture.aspect_ratio();
     let w = (aspect / image_aspect).min(1.0);
     let h = (image_aspect / aspect).min(1.0);
-    let mut mesh = gradient(rect, radius, |_| Color32::WHITE);
+    let mut mesh = gradient(rect, radius, |_| Color32::from_white_alpha((255.0 * opacity) as u8));
     mesh.texture_id = texture.id();
     for vertex in &mut mesh.vertices {
         let t = (vertex.pos - rect.min) / rect.size();
@@ -905,4 +909,22 @@ pub fn fit(p: &egui::Painter, rect: Rect, texture: &TextureHandle) {
     );
     p.rect_filled(rect, 9, Color32::from_gray(10));
     cover(p, target, 6.0, texture);
+}
+
+pub fn evening_color(sunset: [u8;3], night: [u8;3], blend:f32)->Color32 {
+    let [r,g,b] = std::array::from_fn(|i| (sunset[i] as f32 + (night[i] as f32-sunset[i] as f32)*blend).round() as u8);
+    Color32::from_rgb(r,g,b)
+}
+
+pub fn evening_style(ctx:&egui::Context, blend:f32){
+    ctx.style_mut(|style| {
+        let v=&mut style.visuals;
+        v.window_fill=evening_color([66,44,72],[38,29,53],blend);
+        v.panel_fill=evening_color([54,37,62],[22,17,36],blend);
+        v.extreme_bg_color=evening_color([45,29,51],[24,18,39],blend);
+        v.faint_bg_color=evening_color([74,51,80],[45,33,62],blend);
+        v.selection.bg_fill=evening_color([114,68,132],[84,58,113],blend);
+        v.widgets.inactive.bg_fill=evening_color([80,53,88],[54,41,72],blend);
+        v.widgets.inactive.weak_bg_fill=v.widgets.inactive.bg_fill;
+    });
 }

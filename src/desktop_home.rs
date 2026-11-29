@@ -139,12 +139,11 @@ impl Studio {
 
     pub(super) fn shell(&mut self, ctx: &egui::Context) {
         let size = ctx.screen_rect();
-        skin::cover(
-            &ctx.layer_painter(egui::LayerId::background()),
-            size,
-            0.0,
-            &self.metal,
-        );
+        self.evening = ctx.animate_bool_with_time(egui::Id::new("drz-theme"),self.night_theme,if self.animate{0.25}else{0.0});
+        skin::evening_style(ctx,self.evening);
+        let backdrop=ctx.layer_painter(egui::LayerId::background());
+        self.paint_sky(&backdrop,size,0.0);
+        backdrop.rect_filled(size,0.0,Color32::from_black_alpha(165));
         if ctx.input_mut(|i| {
             i.consume_shortcut(&egui::KeyboardShortcut::new(
                 egui::Modifiers::COMMAND,
@@ -159,7 +158,7 @@ impl Studio {
         egui::SidePanel::left("app-navigation")
             .resizable(false)
             .exact_width(nav_width)
-            .frame(egui::Frame::new().inner_margin(10))
+            .frame(egui::Frame::new().fill(skin::evening_color([54,37,62],[22,17,36],self.evening)).inner_margin(10))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 let (logo, _) =
@@ -210,7 +209,7 @@ impl Studio {
         egui::TopBottomPanel::top("session-bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(21,24,43))
+                    .fill(skin::evening_color([64,42,69],[30,23,43],self.evening))
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| {
@@ -226,6 +225,11 @@ impl Studio {
                         skin::status(ui, color, mode);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let theme=if self.night_theme { "☾ Night" } else { "☀ Sunset" };
+                        if ui.button(theme).on_hover_text("Switch studio lighting").clicked(){
+                            self.night_theme=!self.night_theme;
+                            self.save_appearance();
+                        }
                         if skin::button(ui, Icon::Refresh, "Refresh", false).clicked()
                             && self.pending == 0
                         {
@@ -249,7 +253,7 @@ impl Studio {
         egui::TopBottomPanel::bottom("status-bar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(16,19,34))
+                    .fill(skin::evening_color([52,34,57],[23,18,36],self.evening))
                     .inner_margin(egui::Margin::symmetric(14, 5)),
             )
             .show(ctx, |ui| {
@@ -262,7 +266,7 @@ impl Studio {
                     );
                     if ui.available_width() > 125.0 {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(skin::subtle("Ae Studio  v0.5.0"));
+                            ui.label(skin::subtle("DRZ Collective"));
                         });
                     }
                 });
@@ -274,8 +278,8 @@ impl Studio {
                     .id_salt(self.page)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if let Some(start) = self.page_transition {
-                            let t = (start.elapsed().as_secs_f32() / 0.13).clamp(0.0, 1.0);
+                        if let Some(start) = self.page_transition.filter(|_|self.animate) {
+                            let t = (start.elapsed().as_secs_f32() / 0.20).clamp(0.0, 1.0);
                             ui.set_opacity(0.76 + 0.24 * t);
                             if t < 1.0 {
                                 ctx.request_repaint_after(Duration::from_millis(16));
@@ -298,54 +302,67 @@ impl Studio {
     }
 
     fn wordmark(&self, p: &egui::Painter, rect: Rect, expanded: bool) {
-        let x = rect.left() + 8.0;
-        let y = rect.top() + 18.0;
-        let w = if expanded { 38.0 } else { 30.0 };
-        let paths = [
-            (x, y + 25.0),
-            (x + w * 0.42, y),
-            (x + w * 0.58, y),
-            (x + w, y + 25.0),
-        ];
-        p.add(Shape::line(
-            paths.into_iter().map(|(x, y)| Pos2::new(x, y)).collect(),
-            Stroke::new(3.0_f32, skin::TEXT),
-        ));
-        p.line_segment(
-            [
-                Pos2::new(x + w * 0.25, y + 16.0),
-                Pos2::new(x + w * 0.76, y + 16.0),
-            ],
-            Stroke::new(2.0_f32, Color32::from_gray(161)),
-        );
+        let mark=Rect::from_center_size(Pos2::new(rect.left()+26.,rect.center().y),Vec2::splat(48.0));
+        p.image(self.mark.id(),mark,Rect::from_min_max(Pos2::ZERO,egui::pos2(1.,1.)),Color32::WHITE);
         if expanded {
-            p.text(
-                Pos2::new(x + 49.0, y - 3.0),
-                Align2::LEFT_TOP,
-                "Ae Studio",
-                skin::font(22.0, true),
-                skin::TEXT,
-            );
-            p.text(
-                Pos2::new(x + 50.0, y + 22.0),
-                Align2::LEFT_TOP,
-                "AI game development",
-                egui::FontId::proportional(10.7),
-                MUTED,
-            );
+            p.text(Pos2::new(rect.left()+53.,rect.center().y-8.),Align2::LEFT_CENTER,
+                "DRZ Collective",skin::font(17.0,true),skin::TEXT);
+            p.text(Pos2::new(rect.left()+53.,rect.center().y+12.),Align2::LEFT_CENTER,
+                "Roblox development",skin::font(11.0,false),MUTED);
         }
+    }
+
+    fn save_appearance(&mut self) {
+        if let Some(file)=&self.appearance_file {
+            let theme=if self.night_theme{"night"}else{"sunset"};
+            let value=if self.animate{theme.to_owned()}else{format!("{theme}\nreduced")};
+            if std::fs::write(file,value).is_err(){
+                self.notice="Could not save the appearance preference".into();
+            }
+        }
+    }
+
+    fn paint_sky(&self,p:&egui::Painter,rect:Rect,radius:f32){
+        skin::cover(p,rect,radius,&self.skies[0]);
+        if self.evening>0.0{skin::cover_blend(p,rect,radius,&self.skies[1],self.evening);}
     }
 
     pub(super) fn overview(&mut self, ui: &mut Ui) {
         let project=self.project_name();
         let height=if self.chat.has_thread(){100.}else{(ui.available_width()*0.27).clamp(156.,258.)};
         let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),height),Sense::hover());
-        if let Some(tex)=&self.night {skin::cover(ui.painter(),r,12.,tex);}
+        skin::cover(ui.painter(),r,16.,&self.studio_views[0]);
+        if self.evening>0.0 {skin::cover_blend(ui.painter(),r,16.,&self.studio_views[1],self.evening);}
+        if self.animate && self.evening>0.5{
+            let time=ui.input(|i|i.time) as f32;
+            for i in 0..18{
+                let x=r.left()+r.width()*(0.04+((i*31)%90) as f32/200.);
+                let y=r.top()+r.height()*(0.03+((i*47)%110) as f32/260.);
+                let alpha=((time*1.2+i as f32).sin()+1.0)*45.;
+                ui.painter().rect_filled(Rect::from_min_size(egui::pos2(x,y),Vec2::splat(2.)),0.0,Color32::from_white_alpha(alpha as u8));
+            }
+        }
+        let shadow=skin::gradient(r,16.,|at| Color32::from_black_alpha((((at.y-r.top())/r.height()).clamp(0.0,1.0)*175.0) as u8));
+        ui.painter().add(shadow);
+        for (index,id) in ["claude","codex","gemini"].into_iter().enumerate(){
+            let frame=if self.animate{((ui.input(|input|input.time)*2.0) as usize+index)%4}else{0};
+            let center=r.right_bottom()+Vec2::new(-56.-index as f32*59.,-43.);
+            self.office.portrait(ui.painter(),Rect::from_center_size(center,Vec2::splat(62.)),id,0,frame);
+        }
+        if self.animate {ui.ctx().request_repaint_after(Duration::from_millis(400));}
         let padding=22.;
         ui.painter().text(r.left_bottom()+Vec2::new(padding,-padding-44.),Align2::LEFT_BOTTOM,&project,skin::font(15.,true),Color32::from_rgb(211,211,254));
         ui.painter().text(r.left_bottom()+Vec2::new(padding,-padding),Align2::LEFT_BOTTOM,if self.chat.has_thread(){"Company chat"}else{"What are we building?"},skin::font(30.,true),Color32::WHITE);
         ui.add_space(3.);
-        self.company_chat(ui);
+        let width=ui.available_width();
+        if width>=930.0 {
+            ui.horizontal_top(|ui|{
+                column(ui,width-280.0,|ui|self.company_chat(ui));
+                column(ui,270.0,|ui|self.overview_side(ui,&items(&self.data("tasks"))));
+            });
+        }else{
+            self.company_chat(ui);
+        }
     }
 
     fn projects_page(&mut self, ui: &mut Ui) {
@@ -1012,8 +1029,9 @@ impl Studio {
                 self.navigate(5);
             }
         });
+        let previous_motion=self.animate;
         skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Settings, "Preferences");
+            skin::card_title(ui, Icon::Settings, "Appearance and preferences");
             for (label, detail, glyph, value) in [
                 (
                     "Automatic refresh",
@@ -1022,8 +1040,8 @@ impl Studio {
                     &mut self.auto_refresh,
                 ),
                 (
-                    "Mascot animation",
-                    "Animate active agents in the office",
+                    "Interface motion",
+                    "Animate mascots, scenery and lighting transitions",
                     Icon::Team,
                     &mut self.animate,
                 ),
@@ -1036,6 +1054,7 @@ impl Studio {
                 });
             }
         });
+        if previous_motion!=self.animate {self.save_appearance();}
         skin::card(ui, |ui| {
             skin::card_title(ui, Icon::Monitor, "Runtime");
             skin::status(ui, self.mode().0, self.mode().1);

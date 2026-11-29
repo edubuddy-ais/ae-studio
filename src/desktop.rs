@@ -119,7 +119,13 @@ struct Studio {
     office: office::Office,
     office_sync: Option<Instant>,
     metal: egui::TextureHandle,
-    night: Option<egui::TextureHandle>,
+    skies: [egui::TextureHandle;2],
+    studio_views: [egui::TextureHandle;2],
+    mark: egui::TextureHandle,
+    night_theme: bool,
+    team_query: String,
+    evening: f32,
+    appearance_file: Option<PathBuf>,
     concept: Option<egui::TextureHandle>,
     sprites: [egui::TextureHandle; 3],
     new_task_open: bool,
@@ -214,6 +220,11 @@ impl Studio {
     fn new(cc: &eframe::CreationContext<'_>, key: String, port: u16) -> Self {
         let ctx = cc.egui_ctx.clone();
         skin::configure(&ctx);
+        let appearance_file = std::env::var_os("DRZ_APPEARANCE_FILE").map(PathBuf::from)
+            .or_else(||std::env::var_os("NEXUS_DATA").map(|dir|PathBuf::from(dir).join("appearance")));
+        let appearance=appearance_file.as_ref().and_then(|path|std::fs::read_to_string(path).ok()).unwrap_or_default();
+        let night_theme=appearance.lines().next()==Some("night");
+        let animate=!appearance.lines().any(|line|line=="reduced");
         let metal = skin::metal_texture(&ctx);
         let sprites = skin::sprites(&ctx);
         let concept = skin::texture(
@@ -229,7 +240,17 @@ impl Studio {
             ctx,
             metal,
             sprites,
-            night:skin::texture(&cc.egui_ctx,"studio-night",include_bytes!("desktop_assets/studio-night.jpg")),
+            skies: [
+                skin::texture(&cc.egui_ctx,"sunset",include_bytes!("desktop_assets/sky-sunset.png")).expect("bundled sunset artwork"),
+                skin::texture(&cc.egui_ctx,"night",include_bytes!("desktop_assets/sky-night.png")).expect("bundled night artwork"),
+            ],
+            studio_views: [
+                skin::texture(&cc.egui_ctx,"studio sunset",include_bytes!("desktop_assets/studio-sunset.jpg")).expect("bundled studio artwork"),
+                skin::texture(&cc.egui_ctx,"studio night",include_bytes!("desktop_assets/studio-night.jpg")).expect("bundled studio artwork"),
+            ],
+            mark: skin::texture(&cc.egui_ctx,"DRZ Collective mark",include_bytes!("desktop_assets/drz-mark.png")).expect("bundled mark"),
+            team_query:String::new(),
+            night_theme, evening: if night_theme {1.0}else{0.0},appearance_file,
             concept,
             new_task_open: false,
             new_task_pending: false,
@@ -309,7 +330,7 @@ impl Studio {
             tool_rx,
             mesh: vec![],
             yaw: 0.4,
-            animate: true,
+            animate,
             auto_refresh: true,
         };
         s.refresh();
@@ -423,7 +444,7 @@ impl Studio {
                         self.cache.insert("ai_settings".into(), v);
                         self.notice = "AI models and request budgets saved".into();
                     } else if r.tag=="workspace_saved" {
-                        self.notice="Workspace saved. Reopen Ae Studio to switch projects.".into();
+                        self.notice="Workspace saved. Reopen DRZ Collective to switch projects.".into();
                     } else if r.tag == "verified_loaded" || r.tag=="verified_archived" {
                         if v["id"]==self.verified_id {
                             self.verified_md=txt(&v,"markdown");
@@ -769,14 +790,17 @@ fn main() -> eframe::Result<()> {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(47831);
+    let mark = image::load_from_memory(include_bytes!("desktop_assets/drz-mark.png")).expect("bundled mark").into_rgba8();
+    let icon=egui::IconData{width:mark.width(),height:mark.height(),rgba:mark.into_raw()};
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_inner_size([1460., 870.])
             .with_min_inner_size([850., 560.]),
         ..Default::default()
     };
     eframe::run_native(
-        "Ae Studio",
+        "DRZ Collective",
         options,
         Box::new(move |cc| Ok(Box::new(Studio::new(cc, key, port)))),
     )

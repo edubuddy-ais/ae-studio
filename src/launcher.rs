@@ -109,7 +109,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         .open(data.join("launcher.lock"))?;
     launcher_lock
         .try_lock()
-        .map_err(|_| "Ae Studio is already open for this project")?;
+        .map_err(|_| "DRZ Collective is already open for this project")?;
     let knowledge = data.join("Knowledge");
     copy_seed(&bundle.join("knowledge"), &knowledge)?;
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
@@ -120,6 +120,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         cmd.current_dir(bundle)
             .env("NEXUS_MOCK", if mock { "1" } else { "0" })
             .env("NEXUS_DATA", &data)
+            .env("DRZ_APPEARANCE_FILE", base.join("appearance"))
             .env("NEXUS_VAULT", &vault)
             .env("AE_WORKSPACE_PROFILE", &profile)
             .env("NEXUS_PROJECT", &project)
@@ -223,7 +224,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         }
         let status = ui.wait()?;
         if !status.success() {
-            return Err("Ae Studio closed unexpectedly".into());
+            return Err("DRZ Collective closed unexpectedly".into());
         }
         let _ = client
             .post(format!("{base_url}/v1/emergency-stop"))
@@ -286,7 +287,7 @@ fn main() {
         #[cfg(windows)]
         if !env::args().any(|a| a == "--check") {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
-            let title: Vec<_> = "Ae Studio\0".encode_utf16().collect();
+            let title: Vec<_> = "DRZ Collective\0".encode_utf16().collect();
             let text: Vec<_> = format!("{}\0", error).encode_utf16().collect();
             unsafe {
                 MessageBoxW(
@@ -297,7 +298,7 @@ fn main() {
                 );
             }
         }
-        eprintln!("Ae Studio startup failed: {error}");
+        eprintln!("DRZ Collective startup failed: {error}");
         std::process::exit(1);
     }
 }

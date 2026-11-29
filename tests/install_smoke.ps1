@@ -15,6 +15,9 @@ function Run-Checked([string]$file,[string]$arguments) {
 try {
     Run-Checked $setup "/S /D=$program"
     $app = Join-Path $program 'AeStudio.exe'
+    if (-not (Test-Path -LiteralPath (Join-Path $program 'DRZCollective.ico'))) {
+        throw 'DRZ Collective icon was missing from the installed application'
+    }
     # Exercise both execution modes without launching external services.
     Run-Checked $app '--check'
     Run-Checked $app '--mock --check'

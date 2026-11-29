@@ -13,13 +13,13 @@ function Find-Native([string]$name) {
   return ''
 }
 function Open-Link([string]$url){Start-Process $url}
-function Show-Error([string]$s){[void][Windows.Forms.MessageBox]::Show($s,'Ae Studio')}
+function Show-Error([string]$s){[void][Windows.Forms.MessageBox]::Show($s,'DRZ Collective')}
 function Open-Terminal([string]$file,[string]$arguments){
   # Use the official executable directly; no credential capture or shell interpolation.
   Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $root -Wait -PassThru
 }
 $form=New-Object Windows.Forms.Form
-$form.Text='Ae Studio | Connect agents';$form.ClientSize=New-Object Drawing.Size(620,350);$form.StartPosition='CenterScreen';$form.FormBorderStyle='FixedDialog';$form.MaximizeBox=$false
+$form.Text='DRZ Collective | Connect agents';$form.ClientSize=New-Object Drawing.Size(620,350);$form.StartPosition='CenterScreen';$form.FormBorderStyle='FixedDialog';$form.MaximizeBox=$false
 $form.BackColor=[Drawing.Color]::FromArgb(24,24,26);$form.ForeColor=[Drawing.Color]::White;$form.Font=New-Object Drawing.Font('Segoe UI',10)
 function Label([string]$text,[int]$x,[int]$y,[int]$w,[int]$h){$l=New-Object Windows.Forms.Label;$l.Text=$text;$l.SetBounds($x,$y,$w,$h);$form.Controls.Add($l);return $l}
 function Button([string]$text,[int]$x,[int]$y,[int]$w,[int]$h){$b=New-Object Windows.Forms.Button;$b.Text=$text;$b.SetBounds($x,$y,$w,$h);$b.FlatStyle='Flat';$b.BackColor=[Drawing.Color]::FromArgb(48,48,51);$b.ForeColor=[Drawing.Color]::White;$form.Controls.Add($b);return $b}
@@ -50,7 +50,7 @@ $null=Label 'Existing build required. Live mode uses provider quotas. Current CL
 $refresh=Button 'Refresh' 22 300 85 34;$refresh.Add_Click({Refresh-Tools})
 $build=Button 'Build app' 114 300 100 34;$build.Add_Click({try{Start-Process powershell.exe -ArgumentList ('-NoProfile -NoExit -File "'+(Join-Path $root 'Install-AeStudio.ps1')+'"')}catch{Show-Error $_.Exception.Message}})
 $mock=Button 'Open demo' 325 300 120 34
-$launch=Button 'Open Ae Studio' 452 300 143 34
+$launch=Button 'Open DRZ Collective' 452 300 143 34
 $script:mode=''
 $mock.Add_Click({$script:mode='Mock';$form.Close()})
 $launch.Add_Click({if(-not $paths.claude -or -not $paths.codex){Show-Error 'Find both official CLI executables first, or use Open demo.';return};$script:mode='Live';$form.Close()})
