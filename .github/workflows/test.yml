@@ -87,3 +87,34 @@ jobs:
           name: DRZCollective-install-diagnostics
           path: ${{ runner.temp }}/drz-install-logs/
           if-no-files-found: ignore
+  publish-verified-release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/drz-v0.5.0'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47035555051'
+          name: DRZCollective-Windows-x64
+          path: dist
+      - name: Verify and publish the Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum --strict --check SHA256SUMS.txt
+          cat > /tmp/drz-notes.md <<'NOTES'
+          Windows x64 preview of DRZ Collective 0.5.0 with the installer, portable ZIP, and SHA-256 checksums.
+
+          Linux and Windows CI passed. Windows CI built and smoke-tested the installer and portable bundle.
+          Live provider inference and end-to-end Roblox Studio gameplay, repair, and asset integration remain unverified.
+
+          Built from commit 207b8a77af8e8fd36f465dedec8536784f4cad93.
+          CI evidence: https://github.com/edubuddy-ais/ae-studio/actions/runs/47035555051
+          NOTES
+          gh release create v0.5.0 DRZCollective-Setup.exe DRZCollective-0.5.0-portable-x64.zip SHA256SUMS.txt --target 207b8a77af8e8fd36f465dedec8536784f4cad93 --title 'DRZ Collective 0.5.0' --prerelease --notes-file /tmp/drz-notes.md
