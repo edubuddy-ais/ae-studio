@@ -60,7 +60,13 @@ try {
         throw 'Installed Apps did not register the DRZ Collective name and icon'
     }
     $uninstaller = $registration.UninstallString.Trim('"')
-    if ((Split-Path -Parent $uninstaller) -ne $program) {
+    $python = Join-Path $program 'runtime\python.exe'
+    # Inno may register the long spelling of a short Windows temp path.
+    # Resolve the executable and the expected directory before comparing them.
+    $actualUninstallDirectory = & $python -I -B -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True).parent)' $uninstaller
+    if ($LASTEXITCODE -ne 0) { throw 'The registered uninstaller could not be resolved' }
+    $expectedUninstallDirectory = & $python -I -B -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))' $program
+    if ($LASTEXITCODE -ne 0 -or $actualUninstallDirectory -ne $expectedUninstallDirectory) {
         throw 'The registered uninstaller is outside the program directory'
     }
     if (-not (Test-Path -LiteralPath (Join-Path $program 'DRZCollective.ico'))) {
@@ -94,7 +100,6 @@ try {
     if (@(Get-ChildItem -Directory -LiteralPath $workspaceData).Count -ne ($initialCount + 1)) {
         throw 'A verbatim Windows path changed the workspace identity'
     }
-    $python = Join-Path $program 'runtime\python.exe'
     Run-Checked $python '-I -B -c "import json, ssl, sqlite3, subprocess; print(ssl.OPENSSL_VERSION)"'
     $note = Join-Path $env:AE_LAUNCHER_DATA 'Workspace\Vault\installer-verification.md'
     Set-Content -LiteralPath $note -Value 'Preserve workspace data on uninstall.'
