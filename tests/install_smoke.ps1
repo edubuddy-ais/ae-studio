@@ -14,6 +14,7 @@ $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DRZ
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'DRZ Collective'
 $menuLink = Join-Path $menu 'DRZ Collective.lnk'
 $mockLink = Join-Path $menu 'DRZ Collective Mock Workspace.lnk'
+$python = Join-Path $program 'runtime\python.exe'
 $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DRZCollective_is1'
 $legacyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DRZ Collective'
 $app = Join-Path $program 'AeStudio.exe'
@@ -31,6 +32,19 @@ function Assert-Shortcut([string]$path, [string]$arguments = '') {
         ($link.IconLocation -replace ',\s*0$', '') -ne $icon) {
         throw "Unexpected target, arguments, working directory or icon: $path"
     }
+}
+function Get-RegisteredUninstaller {
+    $command = (Get-ItemProperty -LiteralPath $appKey).UninstallString
+    # Inno Setup appends /LOG when UninstallLogging is enabled.
+    if ($command -notmatch '^"([^"]+)"(?: /LOG)?$') {
+        throw 'The registered uninstall command has an unexpected format'
+    }
+    $executable = $Matches[1]
+    $resolved = & $python -I -B -c 'import pathlib, sys; exe = pathlib.Path(sys.argv[1]).resolve(strict=True); root = pathlib.Path(sys.argv[2]).resolve(strict=True); print(exe) if exe.is_file() and exe.suffix.lower() == ".exe" and exe.parent == root else sys.exit(1)' $executable $program
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The registered uninstaller is missing or outside the program directory'
+    }
+    return $resolved
 }
 function Run-Checked([string]$file, [string]$arguments, [switch]$ExpectFailure) {
     $start = @{ FilePath = $file; PassThru = $true }
@@ -59,16 +73,7 @@ try {
         $registration.DisplayIcon -ne $icon) {
         throw 'Installed Apps did not register the DRZ Collective name and icon'
     }
-    $uninstaller = $registration.UninstallString.Trim('"')
-    $python = Join-Path $program 'runtime\python.exe'
-    # Inno may register the long spelling of a short Windows temp path.
-    # Resolve the executable and the expected directory before comparing them.
-    $actualUninstallDirectory = & $python -I -B -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True).parent)' $uninstaller
-    if ($LASTEXITCODE -ne 0) { throw 'The registered uninstaller could not be resolved' }
-    $expectedUninstallDirectory = & $python -I -B -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))' $program
-    if ($LASTEXITCODE -ne 0 -or $actualUninstallDirectory -ne $expectedUninstallDirectory) {
-        throw 'The registered uninstaller is outside the program directory'
-    }
+    $uninstaller = Get-RegisteredUninstaller
     if (-not (Test-Path -LiteralPath (Join-Path $program 'DRZCollective.ico'))) {
         throw 'DRZ Collective icon was missing from the installed application'
     }
@@ -164,7 +169,7 @@ try {
     foreach ($path in $hashes.Keys) {
         $hashes[$path] = (Get-FileHash -LiteralPath $path).Hash
     }
-    $uninstaller = (Get-ItemProperty -LiteralPath $appKey).UninstallString.Trim('"')
+    $uninstaller = Get-RegisteredUninstaller
     $runningApp = [Threading.Mutex]::new($false, 'DRZCollectiveRunning')
     try {
         Run-Checked $uninstaller "$uninstallArgs /LOG=`"$LogDirectory/busy-uninstall.log`"" -ExpectFailure
@@ -192,7 +197,7 @@ try {
     }
 } finally {
     if (Test-Path -LiteralPath $appKey) {
-        $cleanup = (Get-ItemProperty -LiteralPath $appKey).UninstallString.Trim('"')
+        $cleanup = Get-RegisteredUninstaller
         if (Test-Path -LiteralPath $cleanup) {
             try { Run-Checked $cleanup "$uninstallArgs /LOG=`"$LogDirectory/cleanup.log`"" }
             catch { Write-Warning "Cleanup failed: $_" }
