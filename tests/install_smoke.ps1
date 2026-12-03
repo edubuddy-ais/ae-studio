@@ -166,7 +166,7 @@ try {
         Expand-Archive -LiteralPath $Portable -DestinationPath $extract
         Run-Checked (Join-Path $extract 'DRZ Collective\AeStudio.exe') '--check'
     }
-    foreach ($path in $hashes.Keys) {
+    foreach ($path in @($hashes.Keys)) {
         $hashes[$path] = (Get-FileHash -LiteralPath $path).Hash
     }
     $uninstaller = Get-RegisteredUninstaller
@@ -197,11 +197,10 @@ try {
     }
 } finally {
     if (Test-Path -LiteralPath $appKey) {
-        $cleanup = Get-RegisteredUninstaller
-        if (Test-Path -LiteralPath $cleanup) {
-            try { Run-Checked $cleanup "$uninstallArgs /LOG=`"$LogDirectory/cleanup.log`"" }
-            catch { Write-Warning "Cleanup failed: $_" }
-        }
+        try {
+            $cleanup = Get-RegisteredUninstaller
+            Run-Checked $cleanup "$uninstallArgs /LOG=`"$LogDirectory/cleanup.log`""
+        } catch { Write-Warning "Cleanup failed: $_" }
     }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item Env:AE_LAUNCHER_DATA -ErrorAction SilentlyContinue
