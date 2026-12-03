@@ -28,14 +28,14 @@ with tempfile.TemporaryDirectory() as td:
         assert duplicate.returncode != 0
         assert req('/v1/agents',token=None)[0]==401
         assert req('/v1/agents',token='invalid')[0]==401
-        assert req('/v1/providers/check',{'provider':'groq'},token=None)[0]==401
-        assert req('/v1/providers/check',{'provider':'groq'})[0]==400
+        assert req('/v1/providers/check',{'provider':'gemini'},token=None)[0]==401
+        assert req('/v1/providers/check',{'provider':'gemini'})[0]==400
         assert req('/v1/settings/ai',token=None)[0]==401
         code,settings=req('/v1/settings/ai'); assert code==200
         policy=settings['policy']; assert policy['global_daily']>=0
         policy['claude']={'model':'sonnet','effort':'high'}
         policy['codex']={'model':'','effort':'xhigh'}
-        policy['caps']['groq']={'daily':0,'monthly':0}
+        policy['caps']['gemini']={'daily':0,'monthly':0}
         assert req('/v1/settings/ai',policy)[0]==200
         assert req('/v1/settings/ai')[1]['policy']==policy
         invalid=dict(policy,claude={'model':'--unsafe','effort':'high'})

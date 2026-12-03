@@ -199,3 +199,89 @@ mod tests {
         }
     }
 }
+
+/// On-demand checks inspect bounded local source snapshots and never execute project code.
+pub async fn health(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
+    auth(&a, &h)?;
+    static SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let lease = SCAN.try_acquire().map_err(|_| bad("A project health scan is already running"))?;
+    let report = tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        let mut findings = Vec::new();
+        let mut checked = 0;
+        let mut skipped = 0;
+        let mut bytes = 0;
+        for entry in extension::inventory(&a) {
+            if !matches!(entry["kind"].as_str(), Some("lua" | "luau")) { continue }
+            let name = entry["path"].as_str().unwrap_or("").replace('\\', "/");
+            let size = entry["bytes"].as_u64().unwrap_or(u64::MAX);
+            if checked >= 64 || size > 96 * 1024 || bytes + size > 2 * 1024 * 1024 {
+                skipped += 1;
+                continue;
+            }
+            let Some(source) = assets::target(&a, &name).ok()
+                .and_then(|path| assets::current(&path).ok()).flatten() else {
+                skipped += 1;
+                continue;
+            };
+            if source.len() > 96 * 1024 || bytes + source.len() as u64 > 2 * 1024 * 1024 {
+                skipped += 1;
+                continue;
+            }
+            bytes += source.len() as u64;
+            checked += 1;
+            findings.extend(source_findings(&name, &source));
+        }
+        findings.sort_by_key(|v| if v["priority"] == "high" { 0 } else { 1 });
+        json!({"scope":"bounded_project_inventory","evidence":"static_source","checked":checked,
+            "skipped":skipped,"bytes":bytes,"findings":findings})
+    }).await.map_err(internal)?;
+    Ok(Json(report))
+}
+
+fn source_findings(name: &str, source: &str) -> Vec<Value> {
+    let digest = hash(source);
+    let finding = |priority: &str, line: Option<usize>, reason: &str, employee: &str| {
+        json!({"path":name,"hash":digest,"line":line,"priority":priority,
+            "finding":reason,"employee":employee})
+    };
+    if let Err(error) = mlua::Compiler::new().compile(source) {
+        let line = error.to_string().split(':').find_map(|part| part.trim().parse::<usize>().ok());
+        return vec![finding("high", line, "The Luau compiler rejected this file.", "codex")];
+    }
+    let mut found = Vec::new();
+    let mut remote = false;
+    let mut replication = false;
+    let mut particles = false;
+    for (index, text) in source.lines().enumerate() {
+        let code = text.split("--").next().unwrap_or("").trim();
+        let check = if !remote && code.contains(".OnServerEvent:Connect(") {
+            remote = true;
+            Some(("Review client input validation and rate limits in this server event handler.", "security-engineer"))
+        } else if !replication && code.contains(":FireAllClients(") {
+            replication = true;
+            Some(("Review broadcast frequency and whether every client needs this event.", "performance-engineer"))
+        } else if !particles && code.split_once(".Rate").and_then(|(_, rest)| rest.trim().strip_prefix('='))
+            .and_then(|rate| rate.trim().parse::<u32>().ok()).is_some_and(|rate| rate >= 200) {
+            particles = true;
+            Some(("Check whether this high rate assignment controls a particle emitter and measure it on mobile.", "vfx-designer"))
+        } else { None };
+        if let Some((reason, employee)) = check {
+            found.push(finding("review", Some(index + 1), reason, employee));
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+#[test]
+fn health_distinguishes_compiler_failures_from_review_hints() {
+    let broken = source_findings("broken.luau", "local = 3");
+    assert_eq!(broken[0]["priority"], "high");
+    let source = "-- emitter.Rate = 500\neffect.Rate = 250\nremote:FireAllClients(message)";
+    let hints = source_findings("effect.luau", source);
+    assert_eq!(hints.len(), 2);
+    assert_eq!(hints[0]["line"], 2);
+    assert_eq!(hints[1]["priority"], "review");
+    assert_eq!(hints[0]["hash"], hash(source));
+}

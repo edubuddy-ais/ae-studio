@@ -5,12 +5,11 @@ The existing loopback Rust server is the gateway. No extra hosting, dependencies
 ## Configure in the local live backend environment
 
 - NEXUS_REVIEWER_ROUTE=ae
-- GROQ_API_KEY and NEXUS_GROQ_FREE_ONLY_CONFIRMED=1 (only after verifying account is free and paid usage is disabled). Optional NEXUS_GROQ_MODEL; existing default openai/gpt-oss-120b.
 - OPENROUTER_API_KEY and AE_OPENROUTER_FREE_ONLY_CONFIRMED=1 (only after verifying no paid/BYOK routes). The model is fixed to openrouter/free and zero price ceilings are requested.
 - GEMINI_API_KEY, NEXUS_GEMINI_MODEL and AE_GEMINI_FREE_ONLY_CONFIRMED=1 (only for a free-tier model in a non-billed project).
 - Set at least one eligible provider. Do not put keys in source, notes or screenshots. Restart after changing environment. Existing Windows launcher/config may need to be updated to pass these values without overriding NEXUS_REVIEWER_ROUTE.
 
-The route tries configured Groq, OpenRouter, then Gemini. It falls back on HTTP 429/503 only, skipping that route for 60 seconds. It stops on auth/payment/other errors or uncertain delivery; every upstream attempt counts against the existing daily budget. Never automatically choose a paid model. Free-account confirmation is not independent billing verification. OpenRouter free router selects its free upstream model; other provider model IDs are configured locally. Provider availability and terms can change.
+The route tries configured OpenRouter, then Gemini. It falls back on HTTP 429/503 only, skipping that route for 60 seconds. It stops on auth/payment/other errors or uncertain delivery; every upstream attempt counts against the existing daily budget. Never automatically choose a paid model. Free-account confirmation is not independent billing verification. OpenRouter free router selects its free upstream model; other provider model IDs are configured locally. Provider availability and terms can change.
 
 ## API
 
@@ -30,7 +29,6 @@ Optional max_tokens or max_completion_tokens must equal 1800 (fixed upstream out
 Run cargo test --bin nexus-backend and full desktop tests; exercise mock rejection, unauthorized access, free-confirmation missing, pause/stop, concurrent requests, provider 429/503, 401/402 no fallback, timeout and task handoff. Test live with disposable project and approved free accounts. Source added and inspected; no live calls or compilation performed by the author. UI configuration, automatic discovery of provider models, vision, scoped gateway-only keys, streaming and generic SDK compatibility are follow-up work. Do not claim they are implemented.
 
 Provider references:
-- https://console.groq.com/docs/openai
 - https://openrouter.ai/openrouter/free
 - https://openrouter.ai/docs
 - https://ai.google.dev/gemini-api/docs/pricing

@@ -18,8 +18,10 @@ import studio_edits
 SERVER = r'''
 import base64, json, pathlib, re, sys
 path = pathlib.Path(sys.argv[1])
+scoped_source = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
 properties = {
     'get_studio_state': {},
+    'script_read': {'target_file': {'type':'string'}, 'should_read_entire_file':{'type':'boolean'}},
     'search_game_tree': {'path': {'type': 'string'}},
     'start_stop_play': {'mode': {'type': 'string', 'enum': ['start', 'stop']}},
     'screen_capture': {},
@@ -50,7 +52,10 @@ for line in sys.stdin:
         assert args['studio_id'] == 'fixture-instance'
         with path.open('a', encoding='utf-8') as log:
             print(json.dumps([tool, args.get('mode')]), file=log)
-        if tool == 'get_studio_state':
+        if tool == 'script_read':
+            assert args['target_file'] == 'game.ServerScriptService.Server.Company_fixture' and args['should_read_entire_file']
+            result = {'structuredContent':{'source':'print(1)'}}
+        elif tool == 'get_studio_state':
             disconnect = path.with_suffix('.disconnect')
             if disconnect.exists():
                 disconnect.unlink()
@@ -69,7 +74,9 @@ for line in sys.stdin:
             result = {'content':[{'type':'image','mimeType':'image/png','data':data}]}
         elif tool == 'user_keyboard_input':
             assert state == 'play'
-            console = 'FIXTURE_MOVED'
+            source = scoped_source.read_text() if scoped_source and scoped_source.is_file() else ''
+            frame_ms = 31 if 'return 5' in source and 'fixture repair applied' not in source else 16.5
+            console = f'FIXTURE_MOVED\nDRZ_METRIC frame_ms={frame_ms}'
             result = {}
         elif tool == 'execute_luau':
             assert args['datamodel_type'] == 'Edit' and state == 'edit'
@@ -136,6 +143,38 @@ class StudioFixtureTests(unittest.TestCase):
             result = desktop_tools.mcp('mcp-status', 'Roblox_Studio')
         self.assertEqual(result['studio_status'][0]['tool'], 'get_studio_state')
         self.assertEqual(self.calls(), [['get_studio_state', None], ['get_studio_state', None]])
+
+    def test_rojo_source_readback_checks_instance_permission_and_exact_bytes(self):
+        import hashlib
+        path = 'game.ServerScriptService.Server.Company_fixture'
+        digest = hashlib.sha256(b'print(1)').hexdigest()
+        with Client(self.spec) as client:
+            with self.assertRaises(agent_playtest.StudioSourceMismatch):
+                agent_playtest.verify_studio_source(client, self.scope, self.spec, (path, digest))
+            self.spec['allowedTools'].append('script_read')
+            agent_playtest.verify_studio_source(client, self.scope, self.spec, (path, digest))
+            with self.assertRaises(agent_playtest.StudioSourceMismatch):
+                agent_playtest.verify_studio_source(client, self.scope, self.spec, (path,'0'*64))
+        self.assertEqual(self.calls(), [['script_read', None], ['script_read', None]])
+
+    def test_graphical_company_profile_preflights_without_starting_play(self):
+        binding = self.root / 'studio-inspection.json'
+        binding.write_text(json.dumps(self.scope))
+        with (patch.object(desktop_tools, 'official_studio_spec', return_value=dict(self.spec)),
+              patch.object(desktop_tools, 'CONFIG', self.config),
+              patch.object(desktop_tools, 'DATA', self.root)):
+            report = desktop_tools.configure_regression('mobile', 'GAMEPLAY_PASSED')
+            profile = json.loads(Path(report['path']).read_text())
+            agent_playtest.validate_profile(profile, 'mobile')
+            self.assertEqual(profile['regression']['expect_console'], ['GAMEPLAY_PASSED', 'DRZ_DEVICE mobile'])
+            self.assertEqual(profile['studio_id'], 'fixture-instance')
+            self.assertTrue(all(tool == 'get_studio_state' for tool, _ in self.calls()))
+            approved = json.loads((self.root/'company-regressions/official-studio.json').read_text())
+            self.assertNotIn('execute_luau', approved['mcpServers']['Roblox_Studio']['allowedTools'])
+            desktop_tools.configure_regression('mobile')
+            self.assertFalse(Path(report['path']).exists())
+            with self.assertRaises(ValueError):
+                desktop_tools.configure_regression('pc', 'DRZ_DEVICE pc')
 
     def test_playtest_checks_live_protocol_states_and_saves_evidence(self):
         profile = dict(self.scope, device='mobile', confirmed_test_copy=True, confirmed_device_mode=True,

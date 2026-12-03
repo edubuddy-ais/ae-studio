@@ -384,7 +384,9 @@ pub fn finish(
         _ => return Err(ApiError(StatusCode::CONFLICT, "Task not active".into())),
     };
     let mut status = if cancelling { "cancelled" } else { status };
-    let mut result = if cancelling && !result.starts_with("Studio cleanup unconfirmed") {
+    let mut result = if cancelling && external {
+        format!("Cancelled by owner\n\n{}", providers::redact(a, result.to_owned()))
+    } else if cancelling && !result.starts_with("Studio cleanup unconfirmed") {
         "Cancelled by owner".into()
     } else {
         redact(result)
@@ -403,7 +405,8 @@ pub fn finish(
         let queued = if status == "failed" && tester(&task.agent) {
             studio_regression::queue_triage(&savepoint, id, &result)
         } else if status == "completed" {
-            company_chat::queue_assistance(&savepoint, id, &result).and_then(|()| {
+            assets::stage_studio_repair(a, &savepoint, id, &result).and_then(|()| {
+                company_chat::queue_assistance(&savepoint, id, &result)?;
                 if task.agent == "qa-engineer" {
                     company_chat::queue_quality_revision(&savepoint, id, &result)?;
                 }
@@ -583,8 +586,62 @@ pub fn worker_capacity(a: &App, ceiling: usize) -> usize {
     sample.worker_capacity(ceiling)
 }
 
+// Poll the installed NVIDIA driver only while a client requests system status.
+fn gpu_sample(output: &str) -> Option<Value> {
+    let row = output.trim();
+    let fields: Vec<u64> = row.split(',').map(|s| s.trim().parse()).collect::<Result<_,_>>().ok()?;
+    match fields.as_slice() {
+        &[load, used, total] if load <= 100 && total > 0 && used <= total =>
+            Some(json!({"device":0,"utilization_percent":load,"used_mib":used,"total_mib":total})),
+        _ => None,
+    }
+}
+
+async fn gpu_status() -> Option<Value> {
+    type Cached = Option<(std::time::Instant, Option<Value>)>;
+    static CACHE: tokio::sync::Mutex<Cached> = tokio::sync::Mutex::const_new(None);
+    let mut cache = CACHE.lock().await;
+    if let Some((at, sample)) = cache.as_ref() {
+        if at.elapsed() < Duration::from_secs(30) { return sample.clone(); }
+    }
+    #[cfg(windows)]
+    let executable = [("SystemRoot", "System32/nvidia-smi.exe"),
+                      ("ProgramFiles", "NVIDIA Corporation/NVSMI/nvidia-smi.exe")].into_iter()
+        .filter_map(|(var, suffix)| env::var_os(var).map(|root| PathBuf::from(root).join(suffix)))
+        .find(|path| path.is_absolute() && path.is_file());
+    #[cfg(not(windows))]
+    let executable = Some(PathBuf::from("/usr/bin/nvidia-smi")).filter(|path| path.is_file());
+    let mut sample = None;
+    if let Some(path) = executable {
+        let mut cmd = Command::new(path);
+        cmd.kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        providers::clean_cli_env(&mut cmd);
+        cmd.args(["-i","0","--query-gpu=utilization.gpu,memory.used,memory.total",
+                  "--format=csv,noheader,nounits"]).stdin(std::process::Stdio::null());
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await {
+            if out.status.success() && out.stdout.len() < 256 {
+                sample = std::str::from_utf8(&out.stdout).ok().and_then(gpu_sample);
+            }
+        }
+    }
+    *cache = Some((std::time::Instant::now(), sample.clone()));
+    sample
+}
+
+#[cfg(test)]
+#[test]
+fn gpu_metrics_require_complete_consistent_measurements() {
+    assert_eq!(gpu_sample("12, 300, 4096").unwrap()["used_mib"], 300);
+    for output in ["N/A, 32, 4096", "2, 5000, 4096", "105, 1, 4096", "0,0,0", "0,1,4096\n2,2,4096"] {
+        assert!(gpu_sample(output).is_none());
+    }
+}
+
 pub async fn resources(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
+    let gpu = gpu_status().await;
     let mut sample = a.resources.lock().map_err(internal)?;
     sample.refresh();
     let ceiling = company_worker_limit();
@@ -596,7 +653,7 @@ pub async fn resources(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Val
         "threshold_bytes":sample.threshold,
         "max_workers":ceiling,
         "effective_workers":sample.worker_capacity(ceiling),
-        "vram_monitoring":false
+        "vram_monitoring":gpu.is_some(), "nvidia_gpu":gpu
     })))
 }
 #[derive(Deserialize)]

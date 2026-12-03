@@ -289,6 +289,8 @@ fn stage_label(value: &str) -> &str {
         "development" => "Department deliverables in progress",
         "awaiting_final_acceptance" => "Deliverables need CEO acceptance",
         "accepted_advisory" => "Advisory delivery accepted",
+        "gameplay_validation" => "Studio gameplay validation",
+        "awaiting_repair_approval" => "Studio repair awaiting approval",
         "paused" => "Paused",
         "blocked" => "Blocked",
         _ => status_label(value),
@@ -313,6 +315,24 @@ impl Studio {
         self.chat
             .artifacts
             .push(json!({"id":asset["id"],"source":asset["source"],"digest":asset["digest"]}));
+        self.navigate(0);
+    }
+
+    pub(super) fn prepare_health_review(&mut self, finding: &Value) {
+        if !self.chat.message.trim().is_empty() || self.chat.thread.is_some()
+            || !self.chat.references.is_empty() || !self.chat.local_files.is_empty() || !self.chat.artifacts.is_empty() {
+            self.notice = "Finish or clear the current Director conversation before starting a health review.".into();
+            return;
+        }
+        let path = txt(finding, "path");
+        if let Err(error) = self.add_chat_references(vec![path.clone()]) {
+            self.notice = error;
+            return;
+        }
+        self.chat.message = format!("Review the static finding in {} with {}. {} Source digest at inspection: {}. Confirm it applies to the current source and propose a scoped repair and regression test if needed.",
+            path, txt(finding,"employee"), txt(finding,"finding"), txt(finding,"hash"));
+        self.chat.mode = 5;
+        self.chat.draft_changed(&self.ctx);
         self.navigate(0);
     }
 
@@ -1342,7 +1362,12 @@ impl Studio {
                 "{} recorded results · CEO accepted the advisory delivery",
                 completed
             ));
-            ui.label(skin::subtle("Gameplay test evidence · Not collected"));
+            let reports = detail["studio_reports"].as_u64().unwrap_or(0);
+            if reports > 0 {
+                ui.label(skin::subtle(format!("Studio gameplay reports · {reports}")));
+            } else {
+                ui.label(skin::subtle("Gameplay test evidence · Not collected"));
+            }
         }
         self.chat_controls(ui, detail);
     }

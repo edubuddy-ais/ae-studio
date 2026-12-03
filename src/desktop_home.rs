@@ -1,6 +1,5 @@
 use super::*;
 use egui::{Align, Align2, Layout, Sense, StrokeKind, Ui};
-use std::path::Path;
 
 pub(super) fn file_label(path: &str) -> &str {
     path.rsplit(['/', '\\'])
@@ -407,7 +406,8 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Development history").clicked(){self.workflow_tab=0;self.navigate(2);}
             if ui.button("Checkpoints").clicked(){self.workflow_tab=4;self.navigate(2);}
-            if ui.button("Open development tools").clicked(){self.navigate(3);}
+            if ui.button("Connect Studio").clicked(){self.studio_tab=4;self.navigate(3);}
+            if ui.button("Open development tools").clicked(){self.studio_tab=0;self.navigate(3);}
             if ui.button("Playtest evidence").clicked(){self.navigate(4);}
         });
         let workspace=self.data("project");
@@ -709,6 +709,11 @@ impl Studio {
             if let Some(cpu) = r["cpu_percent"].as_f64() {
                 ui.label(skin::subtle(format!("System CPU  {cpu:.1}%")));
             }
+            let gpu = &r["nvidia_gpu"];
+            if let (Some(load), Some(used), Some(total)) = (gpu["utilization_percent"].as_u64(),
+                gpu["used_mib"].as_u64(), gpu["total_mib"].as_u64()) {
+                ui.label(skin::subtle(format!("NVIDIA GPU 0  {load}% · {used} / {total} MiB VRAM")));
+            }
             if r["new_work_paused_for_ram"] == true {
                 skin::status(ui, skin::AMBER, "Work paused for available memory");
             } else if let (Some(effective), Some(max)) =
@@ -816,8 +821,8 @@ impl Studio {
             }
             let draft=self.ai_settings_draft.get_or_insert_with(||actual["policy"].clone());
             let mut shared=draft["specialist_cli"].as_str().unwrap_or("").to_owned();
-            egui::ComboBox::from_label("Director and specialist text requests").selected_text(if shared.is_empty(){"Configured free reviewer"}else{agent_label(&shared)}).show_ui(ui,|ui|{
-                for (id,label) in [("","Configured free reviewer"),("codex","Use connected Codex account"),("claude","Use connected Claude account")]{
+            egui::ComboBox::from_label("Director and specialist text requests").selected_text(if shared.is_empty(){"Configured free reviewer"}else if shared=="auto"{"Automatic"}else{agent_label(&shared)}).show_ui(ui,|ui|{
+                for (id,label) in [("auto","Automatic"),("","Configured free reviewer"),("codex","Use connected Codex account"),("claude","Use connected Claude account")]{
                     ui.selectable_value(&mut shared,id.to_owned(),label);
                 }
             });
@@ -850,7 +855,7 @@ impl Studio {
             ui.label(skin::subtle("Local request caps, not provider quota or token estimates. Zero disables new requests."));
             egui::Grid::new("ai-budget-grid").striped(true).show(ui,|ui|{
                 ui.label("Provider");ui.label("Daily cap");ui.label("Monthly cap");ui.label("Today / month");ui.end_row();
-                for (id,name) in [("claude","Claude"),("codex","Codex"),("gemini","Gemini"),("groq","Groq"),("openrouter","OpenRouter"),("freellmapi","FreeLLMAPI"),("tavily","Tavily"),("roblox","Roblox")] {
+                for (id,name) in [("claude","Claude"),("codex","Codex"),("gemini","Gemini"),("openrouter","OpenRouter"),("freellmapi","FreeLLMAPI"),("tavily","Tavily"),("roblox","Roblox")] {
                     let mut daily=draft["caps"][id]["daily"].as_i64().unwrap_or(0);
                     let mut monthly=draft["caps"][id]["monthly"].as_i64().unwrap_or(0);
                     ui.label(name);ui.add(egui::DragValue::new(&mut daily).range(0..=2000));ui.add(egui::DragValue::new(&mut monthly).range(0..=60000));
@@ -869,40 +874,7 @@ impl Studio {
     fn settings_connections(&mut self, ui: &mut Ui) {
         skin::card(ui, |ui| {
             skin::card_title(ui, Icon::Link, "Connected accounts");
-            ui.label(skin::subtle(
-                "Sign in, then enable the CLI for advisory tasks.",
-            ));
-            let providers = self.data("providers");
-            let live = self.data("project")["mock"] == false;
-            for (i, agent, detail) in [(0, "claude", "Claude Code"), (1, "codex", "OpenAI Codex")] {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(43.0, 42.0), Sense::hover());
-                    skin::sprite(ui.painter(), r, &self.sprites[i]);
-                    ui.vertical(|ui| {
-                        ui.label(skin::heading(agent_label(agent), 14.0));
-                        ui.label(skin::subtle(if providers[agent]["enabled"] == true {
-                            "Enabled for advisory tasks"
-                        } else {
-                            detail
-                        }));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled_ui(live, |ui| {
-                                skin::button(ui, Icon::Check, "Enable", false)
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            self.mutate(&format!("/v1/providers/{agent}/enable-cli"), json!({}));
-                        }
-                        if skin::button(ui, Icon::Link, "Sign in", false).clicked() {
-                            self.open_sign_in(agent);
-                        }
-                    });
-                });
-            }
+            self.account_cards(ui);
         });
         skin::card(ui, |ui| {
             skin::card_title(ui, Icon::Key, "API connections");
@@ -915,7 +887,6 @@ impl Studio {
                 let choices = [
                     ("auto", "Detect from key"),
                     ("gemini", "Gemini"),
-                    ("groq", "Groq"),
                     ("openrouter", "OpenRouter"),
                     ("freellmapi", "FreeLLMAPI"),
                 ];
@@ -1030,7 +1001,6 @@ impl Studio {
             let p = self.data("providers");
             for (id, name) in [
                 ("gemini", "Gemini"),
-                ("groq", "Groq"),
                 ("openrouter", "OpenRouter"),
                 ("freellmapi", "FreeLLMAPI"),
             ] {
@@ -1105,63 +1075,132 @@ impl Studio {
         });
     }
 
-    fn open_sign_in(&mut self, agent: &str) {
-        let (env_var, default, args, docs) = if agent == "claude" {
-            (
-                "NEXUS_CLAUDE_EXE",
-                "claude",
-                &["auth", "login"][..],
-                "https://code.claude.com/docs/en/setup",
-            )
-        } else {
-            (
-                "NEXUS_CODEX_EXE",
-                "codex",
-                &["login"][..],
-                "https://developers.openai.com/codex/cli",
-            )
-        };
-        let exe = std::env::var_os(env_var).unwrap_or_else(|| default.into());
-        let configured = Path::new(&exe).is_file()
-            || std::env::var_os("PATH").is_some_and(|value| {
-                std::env::split_paths(&value).any(|dir| {
-                    dir.join(&exe).is_file()
-                        || (cfg!(windows) && dir.join(format!("{default}.exe")).is_file())
-                })
-            });
-        if !configured {
-            self.ctx.open_url(egui::OpenUrl::new_tab(docs));
-            self.notice = format!("Opened the official {} setup guide", agent_label(agent));
-            return;
-        }
-        #[cfg(target_os = "windows")]
-        let launch = {
-            use std::os::windows::process::CommandExt;
-            std::process::Command::new(&exe)
-                .args(args)
-                .creation_flags(0x0000_0010)
-                .spawn()
-        };
-        #[cfg(not(target_os = "windows"))]
-        let launch = std::process::Command::new("x-terminal-emulator")
-            .arg("-e")
-            .arg(&exe)
-            .args(args)
-            .spawn();
-        match launch {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
+    fn account_action(&mut self, id: &str, action: &str, confirmed: bool) {
+        self.send("account_action", &format!("/v1/providers/{id}/account"),
+            Some(json!({"action":action,"confirmed":confirmed})));
+        self.send("providers", "/v1/providers", None);
+    }
+
+    fn account_cards(&mut self, ui: &mut Ui) {
+        let providers = self.data("providers");
+        let live = self.data("project")["mock"] == false;
+        for (i, id, sign_in, docs) in [
+            (0, "claude", "Sign in with Claude", "https://code.claude.com/docs/en/setup"),
+            (1, "codex", "Sign in with ChatGPT", "https://developers.openai.com/codex/cli"),
+        ] {
+            let account = &providers[id]["account"];
+            let state = account["state"].as_str().unwrap_or("checking");
+            let busy = account["busy"] == true;
+            let label = match state {
+                "not_installed" => "Not installed",
+                "installing" => "Installing",
+                "not_signed_in" => "Not signed in",
+                "awaiting_authentication" => "Awaiting authentication",
+                "signed_in" => "Signed in",
+                "testing_connection" => "Testing connection",
+                "connected" => "Connected",
+                "authentication_expired" => "Authentication expired",
+                "usage_limit_reached" => "Usage limit reached",
+                "connection_failed" => "Connection failed",
+                "unavailable" => "Available in a live workspace",
+                _ => "Checking account",
+            };
+            ui.separator();
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(43.0, 42.0), Sense::hover());
+                skin::sprite(ui.painter(), rect, &self.sprites[i]);
+                ui.vertical(|ui| {
+                    ui.label(skin::heading(if id == "claude" { "Claude Code" } else { "OpenAI Codex" }, 14.0));
+                    skin::status(ui, match state {
+                        "connected" | "signed_in" => egui::Color32::from_rgb(119, 210, 157),
+                        "connection_failed" | "usage_limit_reached" | "authentication_expired" => egui::Color32::from_rgb(240, 171, 144),
+                        _ => egui::Color32::from_rgb(211, 191, 221),
+                    }, label);
                 });
-                self.notice = format!("Complete {} sign-in in the terminal", agent_label(agent));
+            });
+            if let Some(detail) = account["detail"].as_str() { ui.label(skin::subtle(detail)); }
+            if let Some(version) = account["version"].as_str() {
+                ui.collapsing(format!("{id} installation · {version}"), |ui| {
+                    if let Some(path) = account["path"].as_str() { ui.label(path); }
+                });
             }
-            Err(_) => {
-                self.ctx.open_url(egui::OpenUrl::new_tab(docs));
-                self.notice = format!(
-                    "Could not open the sign-in terminal. Opened the {} setup guide.",
-                    agent_label(agent)
-                );
-            }
+            ui.horizontal_wrapped(|ui| {
+                if busy {
+                    if self.animate { ui.spinner(); }
+                    if ui.add_enabled(self.pending == 0, egui::Button::new("Cancel")).clicked() {
+                        self.account_action(id, "cancel", false);
+                    }
+                    return;
+                }
+                if ui.link("Official setup").clicked() { self.ctx.open_url(egui::OpenUrl::new_tab(docs)); }
+                ui.add_enabled_ui(live && self.pending == 0, |ui| {
+                    if state == "not_installed" {
+                        if let Some(method) = account["install_method"].as_str() {
+                            if ui.button(method).clicked() {
+                                let action = if method == "Install Node.js" { "install_node" } else { "install" };
+                                self.account_confirmation = Some((id.into(), action.into()));
+                            }
+                        }
+                    } else if state != "checking" {
+                        let signed_in = providers[id]["enabled"] == true;
+                        if !signed_in || state == "authentication_expired" {
+                            if ui.button(sign_in).clicked() { self.account_action(id, "login", false); }
+                            if account["device_auth"] == true && ui.button("Use device code").clicked() {
+                                self.account_action(id, "device", false);
+                            }
+                        }
+                        if signed_in {
+                            for (label, action) in [("Test connection", "test"), ("Switch account", "switch"), ("Sign out", "logout")] {
+                                if ui.button(label).clicked() { self.account_confirmation = Some((id.into(), action.into())); }
+                            }
+                        }
+                    }
+                    if ui.button("Refresh").clicked() { self.account_action(id, "probe", false); }
+                });
+            });
+        }
+    }
+
+    pub(super) fn account_dialogs(&mut self, ctx: &egui::Context) {
+        if self.account_setup_open && self.data("project")["mock"] == false {
+            egui::Window::new("Connect your AI accounts")
+                .collapsible(false).default_width(520.0)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(skin::subtle("Use your existing accounts to give My Team access to Claude Code and Codex. You can manage them anytime in Settings."));
+                    self.account_cards(ui);
+                    if ui.button("Continue to DRZ Collective").clicked() {
+                        self.account_setup_open = false;
+                        if let Some(file) = &self.account_setup_file {
+                            if let Err(error) = std::fs::write(file, b"1") {
+                                self.notice = format!("Could not save onboarding preference ({})", error.kind());
+                            }
+                        }
+                    }
+                });
+        }
+        if let Some((id, action)) = self.account_confirmation.clone() {
+            let (title, detail) = match action.as_str() {
+                "test" => ("Test inference?", "This sends one small request using the selected model and counts toward provider usage."),
+                "install" if id == "claude" => ("Install Claude Code?", "Windows Package Manager will install the official Anthropic package and show its progress."),
+                "install_node" =>
+                    ("Install Node.js?", "Windows Package Manager will install the official Node.js LTS package with npm. Codex installation is a separate step."),
+                "install" => ("Install Codex?", "npm will install the official OpenAI CLI for this Windows user and show its progress."),
+                "switch" => ("Switch account?", "This signs out the existing CLI account before opening sign-in for another account."),
+                _ => ("Sign out?", "This also signs out the official CLI outside DRZ Collective."),
+            };
+            egui::Window::new(title).collapsible(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, 55.0))
+                .show(ctx, |ui| {
+                    ui.label(detail);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() { self.account_confirmation = None; }
+                        if ui.button("Confirm").clicked() {
+                            self.account_confirmation = None;
+                            self.account_action(&id, &action, true);
+                        }
+                    });
+                });
         }
     }
 

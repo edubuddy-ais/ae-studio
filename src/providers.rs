@@ -3,7 +3,6 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Provider {
     Gemini,
-    Groq,
     OpenRouter,
     FreeLlmApi,
 }
@@ -12,10 +11,9 @@ impl Provider {
     fn named(name: &str) -> Result<Self, ApiError> {
         match name {
             "gemini" => Ok(Self::Gemini),
-            "groq" => Ok(Self::Groq),
             "openrouter" => Ok(Self::OpenRouter),
             "freellmapi" => Ok(Self::FreeLlmApi),
-            _ => Err(bad("Choose Gemini, Groq, OpenRouter or FreeLLMAPI")),
+            _ => Err(bad("Choose Gemini, OpenRouter or FreeLLMAPI")),
         }
     }
 
@@ -29,8 +27,6 @@ impl Provider {
         }
         if key.starts_with("AIza") {
             Ok(Self::Gemini)
-        } else if key.starts_with("gsk_") {
-            Ok(Self::Groq)
         } else if key.starts_with("sk-or-") {
             Ok(Self::OpenRouter)
         } else if key.starts_with("freellmapi-") {
@@ -45,7 +41,6 @@ impl Provider {
     fn name(self) -> &'static str {
         match self {
             Self::Gemini => "gemini",
-            Self::Groq => "groq",
             Self::OpenRouter => "openrouter",
             Self::FreeLlmApi => "freellmapi",
         }
@@ -54,7 +49,6 @@ impl Provider {
     fn variable(self) -> &'static str {
         match self {
             Self::Gemini => "GEMINI_API_KEY",
-            Self::Groq => "GROQ_API_KEY",
             Self::OpenRouter => "OPENROUTER_API_KEY",
             Self::FreeLlmApi => "FREELLMAPI_API_KEY",
         }
@@ -70,9 +64,6 @@ impl Provider {
                 .get("https://generativelanguage.googleapis.com/v1beta/models")
                 .query(&[("pageSize", 100)])
                 .header("x-goog-api-key", key)),
-            Self::Groq => Ok(client
-                .get("https://api.groq.com/openai/v1/models")
-                .bearer_auth(key)),
             Self::OpenRouter => Ok(client
                 .get("https://openrouter.ai/api/v1/models")
                 .bearer_auth(key)),
@@ -178,6 +169,9 @@ pub async fn check(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    if key.is_some_and(|key| key.starts_with("gsk_")) {
+        return Err(bad("This credential belongs to a retired provider"));
+    }
     let provider = match input.provider.as_deref() {
         Some(name) => {
             let selected = Provider::named(name)?;
@@ -274,7 +268,7 @@ struct Discovery {
 pub struct Connections {
     active: std::collections::HashMap<Provider, ConnectionConfig>,
     discovery: std::collections::HashMap<Provider, Discovery>,
-    reviewer: Option<Provider>,
+    reviewer: Option<String>,
 }
 
 impl Connections {
@@ -291,11 +285,9 @@ impl Connections {
                 db.prepare("SELECT provider, model, secret FROM provider_connections")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
-                if let (Ok(provider), Ok(key)) = (
-                    Provider::named(&row.get::<_, String>(0)?),
-                    crate::secrets::unprotect(&row.get::<_, Vec<u8>>(2)?)
-                        .and_then(|data| String::from_utf8(data).map_err(std::io::Error::other)),
-                ) {
+                let Ok(provider) = Provider::named(&row.get::<_, String>(0)?) else { continue };
+                if let Ok(key) = crate::secrets::unprotect(&row.get::<_, Vec<u8>>(2)?)
+                    .and_then(|data| String::from_utf8(data).map_err(std::io::Error::other)) {
                     connections.active.insert(
                         provider,
                         ConnectionConfig {
@@ -312,9 +304,7 @@ impl Connections {
                     |row| row.get(0),
                 )
                 .optional()?;
-            connections.reviewer = reviewer
-                .as_deref()
-                .and_then(|name| Provider::named(name).ok());
+            connections.reviewer = reviewer;
             Ok(connections)
         }
     }
@@ -329,7 +319,8 @@ pub fn configured(a: &App, name: &str) -> Option<ConnectionConfig> {
 // caller receives the selected route with no key and fails closed.
 pub fn selected_reviewer(a: &App) -> Option<(&'static str, Option<ConnectionConfig>)> {
     let connections = a.connections.lock().ok()?;
-    let provider = connections.reviewer?;
+    let name = connections.reviewer.as_deref()?;
+    let Ok(provider) = Provider::named(name) else { return Some(("retired", None)); };
     Some((provider.name(), connections.active.get(&provider).cloned()))
 }
 
@@ -408,7 +399,7 @@ pub async fn activate(
     connections.discovery.remove(&provider);
     connections.active.insert(provider, config);
     if provider != Provider::Gemini {
-        connections.reviewer = Some(provider);
+        connections.reviewer = Some(provider.name().to_owned());
     }
     Ok(Json(
         json!({"provider":provider.name(),"model":input.model,"persistent":cfg!(windows)}),
@@ -475,7 +466,7 @@ pub(crate) fn response_body(result: &str) -> &str {
     if let Some((header, body)) = trimmed.split_once('\n') {
         if header.starts_with("Gateway route (reported): ")
             || header.starts_with("Ae gateway route: ")
-            || matches!(header, "Direct Groq (text evidence only)" | "Direct OpenRouter reviewer")
+            || header == "Direct OpenRouter reviewer"
         {
             return body.trim();
         }
@@ -493,10 +484,7 @@ mod tests {
             Provider::detect("AIza-example-test").unwrap(),
             Provider::Gemini
         );
-        assert_eq!(
-            Provider::detect("gsk_example-test").unwrap(),
-            Provider::Groq
-        );
+        assert!(Provider::detect("gsk_example-test").is_err());
         assert_eq!(
             Provider::detect("sk-or-example-test").unwrap(),
             Provider::OpenRouter
@@ -535,19 +523,8 @@ mod tests {
     }
 }
 
-pub fn cli_path(agent: &str) -> Result<std::ffi::OsString, String> {
-    let setting = match agent {
-        "claude" => "NEXUS_CLAUDE_EXE",
-        "codex" => "NEXUS_CODEX_EXE",
-        _ => return Err("Select Claude or Codex".into()),
-    };
-    Ok(env::var_os(setting).unwrap_or_else(|| agent.into()))
-}
-
 pub fn cli_enabled(a: &App, agent: &str) -> bool {
-    if env::var("NEXUS_ENABLE_CLI").ok().as_deref() == Some("1") {
-        return true;
-    }
+    if a.mock { return false; }
     a.db.lock().ok().is_some_and(|db| {
         db.query_row(
             "SELECT value='1' FROM settings WHERE name=?1",
@@ -567,29 +544,11 @@ pub async fn enable_cli(
     if a.mock {
         return Err(bad("CLI connections require a live session"));
     }
-    let mut command = Command::new(cli_path(&agent).map_err(bad)?);
-    command
-        .args(if agent == "claude" {
-            ["auth", "status"]
-        } else {
-            ["login", "status"]
-        })
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    clean_cli_env(&mut command);
-    let status = tokio::time::timeout(Duration::from_secs(12), command.status())
-        .await
-        .map_err(|_| bad("The CLI sign-in check timed out"))?
-        .map_err(|_| bad("Install the official CLI and sign in first"))?;
-    if !status.success() {
-        return Err(bad("The CLI did not confirm sign-in"));
+    if !matches!(agent.as_str(), "claude" | "codex") {
+        return Err(bad("Select Claude or Codex"));
     }
-    a.db.lock().map_err(internal)?.execute(
-        "INSERT INTO settings(name,value) VALUES(?1,'1') ON CONFLICT(name) DO UPDATE SET value='1'",
-        [format!("cli_{agent}_enabled")],
-    ).map_err(internal)?;
+    cli_accounts::require_session(&agent).await.map_err(bad)?;
+    cli_accounts::enabled(&a, &agent, true)?;
     Ok(Json(json!({"agent":agent,"enabled":true})))
 }
 
@@ -601,6 +560,16 @@ pub fn clean_cli_env(command: &mut Command) {
         "GROQ_API_KEY",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_BASE_URL",
         "AE_LOCAL_API_KEY",
         "ROBLOX_API_KEY",
         "TAVILY_API_KEY",
@@ -639,21 +608,6 @@ pub fn vision_route(a: &App) -> Result<(&'static str, String, ConnectionConfig),
                 }
             };
             Ok(("freellmapi", url, config))
-        }
-        "groq" => {
-            let config = match managed {
-                Some(c) => c,
-                None => ConnectionConfig {
-                    key: groq_config()?,
-                    model: env::var("AE_GROQ_VISION_MODEL")
-                        .map_err(|_| "Select a vision-capable Groq model")?,
-                },
-            };
-            Ok((
-                "groq",
-                "https://api.groq.com/openai/v1/chat/completions".into(),
-                config,
-            ))
         }
         "openrouter" => {
             let config = managed.ok_or("Connect an OpenRouter free model in Settings")?;
@@ -726,12 +680,7 @@ pub async fn request_vision(
     let mut payload = json!({"model":config.model,"messages":[
         {"role":"system","content":instruction},{"role":"user","content":content}
     ],"stream":false});
-    let token_field = if provider == "groq" {
-        "max_completion_tokens"
-    } else {
-        "max_tokens"
-    };
-    payload[token_field] = json!(if final_report { 1000 } else { 500 });
+    payload["max_tokens"] = json!(if final_report { 1000 } else { 500 });
     if provider == "openrouter" {
         payload["provider"] = openrouter_routing();
     }
@@ -795,6 +744,7 @@ pub async fn run_cli(mut command: Command, prompt: String) -> Result<String, Str
                 if text.contains("proxy connection failed") || text.contains("failed to connect") {category=Some("The CLI could not reach its model provider");}
                 else if text.contains("read-only file system"){category=Some("The CLI could not initialize its local state directory");}
                 else if text.contains("rate limit") || text.contains("usage limit"){category=Some("The CLI reported a provider usage limit");}
+                else if text.contains("token expired") || text.contains("authentication expired") || text.contains("refresh_token_expired") || text.contains("please run /login"){category=Some("The CLI reported that authentication expired");}
             }
             Ok::<_,std::io::Error>(category)
         };

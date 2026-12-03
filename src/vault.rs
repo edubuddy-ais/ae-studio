@@ -249,11 +249,51 @@ impl VaultIndex {
     }
 }
 
+pub(crate) fn record_regression(a: &App, db: &Connection, task: i64, path: &str, source: &str, suite: &Value) -> Result<String, String> {
+    let cases = suite["cases"].as_array().ok_or("Missing standalone test cases")?.len();
+    let suite_hash = hash(&suite.to_string());
+    let markdown = format!("# Standalone Luau regression\n\n#codex #qa-engineer\n\nProject file: {path}\nSource SHA-256: {source}\nTest suite SHA-256: {suite_hash}\n\n{cases} owner-defined standalone test cases passed for this source revision. Gameplay requires a Studio run.\n");
+    let receipt = hash(&markdown);
+    let folder = workflow::note_dir(a, "Test receipts")?;
+    let file = folder.join(format!("{receipt}.md"));
+    if !file.try_exists().map_err(|_| "Cannot inspect the vault receipt")? {
+        assets::install_snapshot(&file, &markdown, false).map_err(|_| "Cannot write the vault receipt")?;
+    }
+    if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file())
+        || read_small(&file, 4096).as_deref() != Some(markdown.as_str()) {
+        return Err("The existing vault receipt changed. The original was preserved.".into());
+    }
+    let info = json!({"receipt":receipt,"path":path,"source_hash":source,"suite_hash":suite_hash,"cases":cases}).to_string();
+    db.execute("INSERT INTO memory_events(task_id,kind,detail) SELECT ?1,'vault_regression_receipt',?2
+                WHERE NOT EXISTS(SELECT 1 FROM memory_events WHERE kind='vault_regression_receipt' AND detail=?2)",
+                params![task,info]).map_err(|_| "Could not index the test receipt")?;
+    Ok(receipt)
+}
+
+fn verified_receipt(a: &App, file: &FsPath) -> Option<String> {
+    let id = file.file_stem()?.to_str()?;
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let note = read_small(file, 4096)?;
+    if hash(&note) != id { return None; }
+    let info: String = a.db.lock().ok()?.query_row(
+        "SELECT detail FROM memory_events WHERE kind='vault_regression_receipt'
+         AND json_extract(detail,'$.receipt')=?1 LIMIT 1", [id], |r| r.get(0)).ok()?;
+    let info: Value = serde_json::from_str(&info).ok()?;
+    let path = info["path"].as_str()?;
+    let digest = info["source_hash"].as_str()?;
+    let current = assets::target(a, path).ok().and_then(|path| assets::current(&path).ok()).flatten();
+    let state = if current.as_deref().is_some_and(|text| hash(text) == digest) {
+        "The project file still matches."
+    } else { "Historical result. The current project file differs or is unavailable." };
+    Some(format!("{state} {} standalone Luau test cases passed for {path} at SHA-256 {digest}. Studio gameplay requires separate evidence.", info["cases"]))
+}
+
 pub fn find(a: &App, query: &str) -> Result<Vec<Value>, String> {
     // Visit verified/project history before shared notes so large root folders cannot
     // starve project-specific context. Sibling Ae Studio workspaces are excluded.
     let roots = [
         (workflow::note_dir(a, "Verified")?, false),
+        (workflow::note_dir(a, "Test receipts")?, false),
         (workflow::note_dir(a, "Handoffs")?, false),
         (a.vault.clone(), true),
     ];
@@ -263,6 +303,15 @@ pub fn find(a: &App, query: &str) -> Result<Vec<Value>, String> {
         .map_err(|_| "Vault index unavailable")?;
     let mut matches = index.search(&a.vault, &roots, query);
     drop(index);
+    matches.retain_mut(|item| {
+        let Some(path) = item["path"].as_str() else { return false };
+        let file = a.vault.join(path);
+        if file.parent() != Some(roots[1].0.as_path()) { return true; }
+        let Some(summary) = verified_receipt(a, &file) else { return false };
+        item["evidence_kind"] = json!("standalone_regression");
+        item["excerpt"] = json!(summary);
+        true
+    });
     for item in &mut matches {
         if let Some(excerpt) = item["excerpt"].as_str() {
             item["excerpt"] = json!(providers::redact(a, excerpt.to_owned()));

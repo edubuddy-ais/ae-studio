@@ -39,7 +39,34 @@ class Tests(unittest.TestCase):
     bridge.return_value.__enter__.return_value = client
     result = desktop_tools.mcp('mcp-status','Fixture')
    assert [call.args[1]['name'] for call in client.request.call_args_list] == ['set_active_studio','script_read']
-   assert result == {'studio_status':[{'tool':'script_read','text':'Observed fixture source'}]}
+   assert result['studio_status'] == [{'tool':'script_read','text':'Observed fixture source'}]
+   assert not result['selectable']
+
+ def test_official_discovery_only_binds_a_current_instance_to_this_project(self):
+  with tempfile.TemporaryDirectory() as folder:
+   root = pathlib.Path(folder)
+   client = Mock()
+   client.tools.return_value = [{'name':'list_roblox_studios', 'inputSchema':{'type':'object'}}]
+   client.request.return_value = {'structuredContent':{'studios':[{'studio_id':'test-123','name':'Disposable','place_id':123}]}}
+   spec = {'command':'fixture','allowedTools':['list_roblox_studios']}
+   with (patch.object(desktop_tools,'DATA',root), patch.object(desktop_tools,'CONFIG',root/'missing'),
+         patch.dict(os.environ,{'NEXUS_PROJECT':str(root)}),
+         patch.object(desktop_tools,'official_studio_spec',side_effect=lambda:dict(spec,allowedTools=list(spec['allowedTools'])))):
+    with self.assertRaises(ValueError):
+     desktop_tools.bind_studio(client,spec,'other')
+    self.assertFalse((root/'studio-inspection.json').exists())
+    self.assertEqual(desktop_tools.bind_studio(client,spec,'test-123')['selected_studio'],'test-123')
+    configured, automatic = desktop_tools.discovery_spec('mcp-status','Roblox_Studio')
+    self.assertTrue(automatic)
+    self.assertEqual(configured['companyInspection']['studio_id'],'test-123')
+    self.assertNotIn('execute_luau',configured['allowedTools'])
+    with self.assertRaises(FileNotFoundError):
+     desktop_tools.discovery_spec('mcp-call','Roblox_Studio')
+    with patch.dict(os.environ,{'NEXUS_PROJECT':str(root.parent)}), self.assertRaises(ValueError):
+     desktop_tools.discovery_spec('mcp-status','Roblox_Studio')
+    (root/'missing').write_text('{}')
+    with self.assertRaises(KeyError):
+     desktop_tools.discovery_spec('mcp-status','Roblox_Studio')
 
  def test_invalid_later_call_cannot_partially_execute_scenario(self):
   client = Mock()

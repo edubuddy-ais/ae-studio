@@ -11,15 +11,14 @@ const ROUTE: &str = "ae";
 static COOLDOWNS: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Provider { Groq, OpenRouter, Gemini }
+enum Provider { OpenRouter, Gemini }
 
 impl Provider {
     fn name(self) -> &'static str {
-        match self { Self::Groq => "groq", Self::OpenRouter => "openrouter", Self::Gemini => "gemini" }
+        match self { Self::OpenRouter => "openrouter", Self::Gemini => "gemini" }
     }
     fn confirmed(self) -> bool {
         let name = match self {
-            Self::Groq => "NEXUS_GROQ_FREE_ONLY_CONFIRMED",
             Self::OpenRouter => "AE_OPENROUTER_FREE_ONLY_CONFIRMED",
             Self::Gemini => "AE_GEMINI_FREE_ONLY_CONFIRMED",
         };
@@ -28,7 +27,6 @@ impl Provider {
     fn config(self) -> Option<(String, String)> {
         if !self.confirmed() { return None; }
         let (key_name, prefix, model) = match self {
-            Self::Groq => ("GROQ_API_KEY", "gsk_", env::var("NEXUS_GROQ_MODEL").unwrap_or_else(|_| "openai/gpt-oss-120b".into())),
             Self::OpenRouter => ("OPENROUTER_API_KEY", "sk-or-", "openrouter/free".into()),
             Self::Gemini => ("GEMINI_API_KEY", "AIza", env::var("NEXUS_GEMINI_MODEL").ok()?),
         };
@@ -39,7 +37,7 @@ impl Provider {
         Some((key, model))
     }
 }
-const ORDER: [Provider; 3] = [Provider::Groq, Provider::OpenRouter, Provider::Gemini];
+const ORDER: [Provider; 2] = [ Provider::OpenRouter, Provider::Gemini];
 
 fn model_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 160 && !s.contains("..") &&
@@ -52,6 +50,11 @@ fn cooling(p: Provider) -> bool {
     COOLDOWNS.get_or_init(Default::default).lock().map(|m| {
         m.get(p.name()).is_some_and(|end| *end > Instant::now())
     }).unwrap_or(true)
+}
+pub(crate) fn reviewer_available(a: &App) -> bool {
+    ORDER.into_iter().any(|p| {
+        p.config().is_some() && !cooling(p) && usage_policy::eligible(a, p.name()).unwrap_or(false)
+    })
 }
 fn cool(p: Provider) {
     if let Ok(mut m) = COOLDOWNS.get_or_init(Default::default).lock() {
@@ -67,8 +70,6 @@ fn gateway_policy() -> String {
 fn request(client: &reqwest::Client, p: Provider, key: &str, model: &str, prompt: &str) -> reqwest::RequestBuilder {
     let policy = gateway_policy();
     match p {
-        Provider::Groq => client.post("https://api.groq.com/openai/v1/chat/completions")
-            .bearer_auth(key).json(&json!({"model":model,"messages":[{"role":"system","content":policy},{"role":"user","content":prompt}],"max_completion_tokens":LIMIT,"stream":false})),
         Provider::OpenRouter => client.post("https://openrouter.ai/api/v1/chat/completions")
             .bearer_auth(key).json(&json!({"model":"openrouter/free","messages":[{"role":"system","content":policy},{"role":"user","content":prompt}],"max_tokens":LIMIT,"stream":false,"provider":{"max_price":{"prompt":0,"completion":0,"request":0}}})),
         Provider::Gemini => client.post(format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"))
@@ -236,6 +237,6 @@ mod tests {
     #[test] fn extracts_only_visible_gemini_text() {
         let v = json!({"candidates":[{"content":{"parts":[{"thought":true,"text":"hidden"},{"text":"answer"}]}}]});
         assert_eq!(extract(Provider::Gemini,&v).as_deref(),Some("answer"));
-        assert!(extract(Provider::Groq,&json!({"error":"bad"})).is_none());
+        assert!(extract(Provider::OpenRouter,&json!({"error":"bad"})).is_none());
     }
 }

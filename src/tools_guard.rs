@@ -28,6 +28,12 @@ fn executable_exists(name: &str) -> bool {
     })
 }
 
+pub(crate) fn official_studio_installed() -> bool {
+    cfg!(windows) && env::var_os("LOCALAPPDATA")
+        .map(|root| PathBuf::from(root).join("Roblox").join("mcp.bat"))
+        .is_some_and(|path| path.is_absolute() && path.is_file())
+}
+
 pub async fn status(State(a): State<App>, headers: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &headers)?;
     let report = tokio::task::spawn_blocking(|| {
@@ -76,7 +82,11 @@ pub async fn status(State(a): State<App>, headers: HeaderMap) -> ResultApi<Json<
                     None => "invalid_configuration",
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "not_configured",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if server == "Roblox_Studio" && official_studio_installed() {
+                    "official_launcher_detected"
+                } else { "not_configured" }
+            }
             Err(_) => "unreadable_configuration",
         };
         json!({
@@ -115,6 +125,9 @@ pub async fn begin(
         || ![
             "blender",
             "mcp-list",
+            "studio-select",
+            "configure-regression",
+            "studio-sessions",
             "mcp-status",
             "mcp-call",
             "upload",

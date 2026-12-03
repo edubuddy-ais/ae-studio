@@ -34,7 +34,6 @@
     "grok",
     "astra",
     "sol",
-    "elevenlabs",
-    "ropilot"
+    "elevenlabs"
   ]
 }

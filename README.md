@@ -1,8 +1,8 @@
-# Ae Studio v0.5 source package
+# DRZ Collective
 
-Start with [QUICKSTART.md](QUICKSTART.md) and [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md). The following is the inherited v0.4 backend reference; v0.5 extends it with a native desktop and owner-operated integrations. Older limitations may be partially addressed in v0.5; see the ledger for the current status.
+Open a live workspace, connect Claude or ChatGPT in Settings, select a disposable Roblox project in Projects, and submit the brief on Home. Company records employee assignments, approvals and evidence. The current acceptance attempt stopped before a live gameplay run. See the [quick start](QUICKSTART.md), [verification roadmap](IMPLEMENTATION_STATUS.md), and [changelog](DEVELOPMENT-PROGRESS.md).
 
-# Ae Studio — backend v0.4 development source
+## Backend reference
 
 This is an extension of NEXUS Backend v0.3, retaining the existing package/binary name (`nexus-backend`) and NEXUS_* environment variables for compatibility. It is not a finished executable or an autonomous game studio. Build and run the included mock tests before using a real project. The owner-operated Python integration helpers are separate processes; no Electron, local LLM, or cloud hosting required.
 
@@ -11,8 +11,8 @@ This is an extension of NEXUS Backend v0.3, retaining the existing package/binar
 1. Extract to a private local folder. Install stable Rust and Visual Studio C++ Build Tools if needed; Python 3.10+ is needed for optional MCP helpers and smoke tests.
 2. In PowerShell in the extracted folder, set `$env:NEXUS_DATA` to an absolute private folder (one per project), `$env:NEXUS_PROJECT` to a **disposable copy** of the local project, `$env:NEXUS_VAULT` to an authorized project-specific Obsidian folder. Default project is `data/workspace` and default vault is bundled `knowledge/vault`. For an external vault copy the relevant starter knowledge notes into it yourself; do not copy over your existing notes. Avoid sharing an entire private vault with a cloud provider.
 3. Run `cargo test --locked` then `.\setup.ps1 -Mock` to build and create a local API key. Save the key privately. Run `.\start.ps1 -Mock` to start a test backend. In a second terminal set `$env:AE_LOCAL_API_KEY` to the generated local key. `Invoke-RestMethod http://127.0.0.1:47831/health` should succeed. Every `/v1` route requires `Authorization: Bearer <local key>`.
-4. Before using live providers, configure Claude Code and Codex via official CLI sign-in; the current adapter is deliberately read-only/advisory. Native executable paths can be set via `NEXUS_CLAUDE_EXE` and `NEXUS_CODEX_EXE`. Set `NEXUS_ENABLE_CLI=1` only when you trust the installed tools. Set `GEMINI_API_KEY` and `NEXUS_GEMINI_MODEL` for Gemini. Use only approved project content. Check actual CLI versions/permissions on Windows.
-5. For Groq, run `.\set-groq-key.ps1` and enter a **replacement** key (the earlier key shared in chat should be revoked). `.\start.ps1 -Groq` decrypts via Windows DPAPI after you confirm free tier. For FreeLLMAPI, install the gateway separately, configure free-only routes and your gateway key using the example config, then `.\start.ps1`. No paid automatic fallback in this backend; actual billing tier is not remotely verified. Never commit real keys.
+4. In a live workspace, connect Claude Code and OpenAI Codex through **Settings → Connected accounts** or the first-launch account setup. DRZ uses official CLI account sessions and keeps inference verification separate. Gemini and optional reviewer APIs use separate configuration. See [Quickstart](QUICKSTART.md#2-connect-real-accounts).
+5. Connect your Claude or ChatGPT account in Settings. For optional vision reviewers, connect a free OpenRouter model or your local FreeLLMAPI gateway and confirm billing settings.
 
 ## HTTP API
 

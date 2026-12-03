@@ -138,6 +138,7 @@ impl Studio {
         skin::page_title(ui,Icon::Team,"My Team","Employees, responsibilities and recent work");
         let tasks=items(&self.data("tasks"));
         let roster=items(&self.data("agents"));
+        let providers = self.data("providers");
         ui.add(egui::TextEdit::singleline(&mut self.team_query).hint_text("Find an employee or department").desired_width(290.));
         let query=self.team_query.trim().to_lowercase();
         let roster: Vec<_>=roster.into_iter().filter(|agent|{
@@ -183,6 +184,16 @@ impl Studio {
                         ui.label(skin::subtle(a["description"].as_str().or(a["instructions"].as_str()).unwrap_or("")));
                         if let Some(route) = a["route"].as_str().filter(|route| !route.is_empty()) {
                             ui.label(skin::subtle(agent_label(route)));
+                            if matches!(route, "claude" | "codex") {
+                                let text = match providers[route]["account"]["state"].as_str() {
+                                    Some("connected") => "Inference verified",
+                                    Some("signed_in") => "Account signed in",
+                                    Some("authentication_expired") => "Sign-in expired",
+                                    Some("usage_limit_reached") => "Usage limit reached",
+                                    _ => "See Settings for account status",
+                                };
+                                ui.label(skin::subtle(text));
+                            }
                         }
                         if let Some(t)=tasks.iter().find(|t|t["agent"]==id){
                             ui.label(format!("Latest task · {}",status_label(t["status"].as_str().unwrap_or(""))));
@@ -221,6 +232,7 @@ impl Studio {
                         self.profile_name = txt(&profile, "name");
                         self.profile_instructions = txt(&profile, "instructions");
                         self.profile_lead = lead;
+                        self.profile_model = txt(&profile, "model");
                         self.profile_skills = profile["skills"]
                             .as_array()
                             .into_iter()
@@ -238,11 +250,16 @@ impl Studio {
                 input(ui, &mut self.profile_id, "ID beginning with custom-");
                 input(ui, &mut self.profile_name, "Display name");
                 Self::agent_select(ui, "profile-lead", &mut self.profile_lead, false);
+                if self.profile_lead != "gemini" {
+                    input(ui, &mut self.profile_model, "CLI model ID (optional)");
+                    ui.label(skin::subtle("Use a model supported by the signed-in account. Blank uses the provider default."));
+                }
+
                 ui.add(egui::TextEdit::multiline(&mut self.profile_instructions).hint_text("Owner-approved instructions").desired_rows(5).desired_width(ui.available_width()));
                 input(ui, &mut self.profile_skills, "Shared skill IDs, comma separated");
                 if skin::button(ui, Icon::Check, "Save specialist", true).clicked() {
                     let skills = self.profile_skills.split(',').map(str::trim).filter(|id| !id.is_empty()).collect::<Vec<_>>();
-                    self.mutate("/v1/agents/profiles", json!({"id":self.profile_id,"name":self.profile_name,"lead":self.profile_lead,"instructions":self.profile_instructions,"skills":skills}));
+                    self.mutate("/v1/agents/profiles", json!({"id":self.profile_id,"name":self.profile_name,"lead":self.profile_lead,"model":if self.profile_lead=="gemini" { "" } else { self.profile_model.trim() },"instructions":self.profile_instructions,"skills":skills}));
                 }
             });
         });
@@ -639,6 +656,25 @@ impl Studio {
             self.studio_viewport(ui);
             self.studio_inspector(ui);
         }
+        skin::card(ui, |ui| {
+            skin::card_title(ui, Icon::Shield, "Game health inspector");
+            if skin::button(ui, Icon::Search, "Check project scripts", false).clicked() {
+                self.send("project_health", "/v1/project/health", None);
+            }
+            let report = self.data("project_health");
+            if let Some(checked) = report["checked"].as_u64() {
+                ui.label(skin::subtle(format!("Static source checks · {checked} scripts checked · {} skipped within the bounded inventory", report["skipped"])));
+                for item in report["findings"].as_array().into_iter().flatten() {
+                    let path = txt(item, "path");
+                    let location = item["line"].as_u64().map(|n| format!("{path} · line {n}")).unwrap_or_else(||path.to_owned());
+                    ui.label(skin::heading(&location, 13.0));
+                    ui.label(txt(item,"finding"));
+                    if skin::button(ui, Icon::Team, "Prepare Director review", false).clicked() {
+                        self.prepare_health_review(item);
+                    }
+                }
+            }
+        });
     }
 
     fn studio_viewport(&mut self, ui: &mut Ui) {
@@ -698,6 +734,7 @@ impl Studio {
                         "configured" => "Configured · connection unchecked",
                         "configured_path_missing" => "Configured executable missing",
                         "not_on_path" => "Executable not on PATH",
+                        "official_launcher_detected" => "Official Studio launcher detected",
                         "selected_server_missing" => "Selected server missing",
                         "invalid_configuration" | "unreadable_configuration" => "Check configuration",
                         _ => "Not configured",
@@ -727,7 +764,7 @@ impl Studio {
             self.yaw += response.drag_delta().x * 0.009;
         }
         skin::cover(ui.painter(), r, 9.0, &self.metal);
-        draw_mesh(&ui.painter().with_clip_rect(r), r, &self.mesh, self.yaw);
+        draw_mesh(&ui.painter().with_clip_rect(r), r, &self.mesh, &self.mesh_textures, self.yaw);
     }
 
     fn blender_panel(&mut self, ui: &mut Ui) {
@@ -772,10 +809,13 @@ impl Studio {
                         .ok()
                         .filter(|m| m.len() < 5_000_000)
                         .and_then(|_| std::fs::read(path).ok())
-                        .and_then(|b| serde_json::from_slice::<Vec<Tri>>(&b).ok());
+                        .and_then(|b| serde_json::from_slice::<PreviewSnapshot>(&b).ok()?.decode());
                     match snapshot {
-                        Some(v) => {
-                            self.mesh = v.into_iter().take(3000).collect();
+                        Some((faces, images)) => {
+                            self.mesh = faces;
+                            self.mesh_textures = images.into_iter().enumerate().map(|(index, image)|
+                                self.ctx.load_texture(format!("model-preview-{index}"), image, egui::TextureOptions::LINEAR_REPEAT)
+                            ).collect();
                             self.library_preview = None;
                         }
                         None => self.notice = "No valid Blender snapshot available".into(),
@@ -874,25 +914,27 @@ impl Studio {
 
     fn studio_connections(&mut self, ui: &mut Ui) {
         skin::card(ui, |ui| {
-            skin::card_title(ui, Icon::Link, "Roblox and ForgeGUI");
-            ui.label(skin::subtle(
-                "Use a server from your MCP configuration and an owner-approved tool call.",
-            ));
-            input(ui, &mut self.tool_server, "MCP server name");
-            input(ui, &mut self.mcp_file, "Approved call file path");
+            skin::card_title(ui, Icon::Link, "Roblox Studio");
+            ui.label(skin::subtle("Enable MCP in Studio, then find the window for this project."));
             ui.horizontal_wrapped(|ui| {
-                if skin::button(ui, Icon::Search, "Discover tools", false).clicked() {
-                    self.launch("mcp-list", vec![self.tool_server.clone()]);
+                if skin::button(ui, Icon::Search, "Find Studio windows", false).clicked() {
+                    self.launch("studio-sessions", vec!["Roblox_Studio".into()]);
                 }
-                if skin::button(ui, Icon::Monitor, "Inspect live Studio", false).clicked() {
+                if skin::button(ui, Icon::Monitor, "Inspect selected Studio", false).clicked() {
                     self.launch("mcp-status", vec![self.tool_server.clone()]);
                 }
-                if skin::button(ui, Icon::Play, "Execute approved call", false).clicked() {
-                    self.launch(
-                        "mcp-call",
-                        vec![self.tool_server.clone(), self.mcp_file.clone()],
-                    );
-                }
+            });
+            ui.collapsing("Advanced MCP tools", |ui| {
+                input(ui, &mut self.tool_server, "Configured MCP server");
+                input(ui, &mut self.mcp_file, "Approved call file path");
+                ui.horizontal_wrapped(|ui| {
+                    if skin::button(ui, Icon::Search, "Discover tools", false).clicked() {
+                        self.launch("mcp-list", vec![self.tool_server.clone()]);
+                    }
+                    if skin::button(ui, Icon::Play, "Execute approved call", false).clicked() {
+                        self.launch("mcp-call", vec![self.tool_server.clone(), self.mcp_file.clone()]);
+                    }
+                });
             });
         });
         skin::card(ui, |ui| {
@@ -920,8 +962,14 @@ impl Studio {
                     ui.label("External operation in progress…");
                 } else {
                     let first = self.tool_result.lines().next().unwrap_or("");
+                    let output = self
+                        .tool_result
+                        .split_once('\n')
+                        .map(|(_, rest)| rest.trim())
+                        .and_then(parse_value);
                     let succeeded =
-                        first.contains("exit status: 0") || first.contains("exit code: 0");
+                        (first.contains("exit status: 0") || first.contains("exit code: 0"))
+                        && output.as_ref().is_none_or(|v| !v["blocked"].is_string());
                     skin::status(
                         ui,
                         if succeeded { skin::GREEN } else { skin::AMBER },
@@ -931,17 +979,26 @@ impl Studio {
                             "Check operation details"
                         },
                     );
-                    let output = self
-                        .tool_result
-                        .split_once('\n')
-                        .map(|(_, rest)| rest.trim())
-                        .and_then(parse_value);
                     if let Some(value) = output {
+                        if let Some(reason) = value["blocked"].as_str() { ui.label(reason); }
+                        if let Some(selected) = value["selected_studio"].as_str() {
+                            ui.label(format!("Selected Studio · {selected}"));
+                        }
+                        if value["selectable"] == true {
+                            for studio in value["studios"].as_array().into_iter().flatten() {
+                                if let Some(id) = studio["studio_id"].as_str() {
+                                    let label = format!("Use {} · {id} {}", txt(studio,"name"), txt(studio,"place_id"));
+                                    if skin::button(ui, Icon::Monitor, &label, false).clicked() {
+                                        self.launch("studio-select", vec!["Roblox_Studio".into(), id.into()]);
+                                    }
+                                }
+                            }
+                        }
                         for observation in value["studio_status"].as_array().into_iter().flatten() {
                             ui.label(skin::heading(txt(observation, "tool"), 13.0));
                             ui.label(txt(observation, "text"));
                         }
-                        for label in ["path", "receipt"] {
+                        for label in ["profile_status", "path", "receipt"] {
                             if let Some(path) = value[label].as_str() {
                                 ui.label(path);
                             }
@@ -1073,6 +1130,17 @@ impl Studio {
                 },
             );
             ui.label(skin::subtle("Choose a disposable Studio place and an approved profile for a scripted regression or an AI review."));
+            ui.collapsing("Automatic Company regression", |ui| {
+                ui.label(skin::subtle(format!("Select a disposable Studio window in Projects and set its device mode to {device}. The test place must print DRZ_DEVICE {device} after checking its controls and a separate marker when the gameplay assertion passes.")));
+                input(ui, &mut self.gameplay_marker, "Gameplay success marker");
+                if ui.add_enabled(!self.gameplay_marker.trim().is_empty() && !self.tool_busy,
+                    egui::Button::new(format!("Confirm test copy and enable {device} runs"))).clicked() {
+                    self.launch("configure-regression", vec![device.into(), self.gameplay_marker.trim().into()]);
+                }
+                if ui.button(format!("Disable automatic {device} runs")).clicked() {
+                    self.launch("configure-regression", vec![device.into()]);
+                }
+            });
             input(
                 ui,
                 &mut self.tool_file,

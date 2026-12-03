@@ -2,7 +2,7 @@
 use super::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
-const IDS:[&str;8]=["claude","codex","gemini","groq","openrouter","freellmapi","tavily","roblox"];
+const IDS:[&str;7]=["claude","codex","gemini","openrouter","freellmapi","tavily","roblox"];
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lead{pub model:String,pub effort:String}
@@ -19,13 +19,13 @@ fn defaults()->Policy{
         caps.insert(id.into(),Caps{daily,monthly});
     }
     let lead=Lead{model:String::new(),effort:"default".into()};
-    Policy{specialist_cli:None,claude:lead.clone(),codex:lead,global_daily:env::var("NEXUS_DAILY_REQUESTS").ok().and_then(|s|s.parse::<i64>().ok()).unwrap_or(20).clamp(1,200),caps}
+    Policy{specialist_cli:Some("auto".into()),claude:lead.clone(),codex:lead,global_daily:env::var("NEXUS_DAILY_REQUESTS").ok().and_then(|s|s.parse::<i64>().ok()).unwrap_or(20).clamp(1,200),caps}
 }
-fn valid_model(s:&str)->bool{
+pub(crate) fn valid_model(s:&str)->bool{
     s.is_empty()||(s.len()<=160&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:/".contains(&b))&&!s.contains(".."))
 }
 fn validate(p:&Policy)->Result<(),String>{
-    if p.specialist_cli.as_deref().is_some_and(|id|!matches!(id,"claude"|"codex")){return Err("Choose an existing CLI connection".into());}
+    if p.specialist_cli.as_deref().is_some_and(|id|!matches!(id,"claude"|"codex"|"auto")){return Err("Choose an existing CLI connection".into());}
     if !valid_model(&p.claude.model)||!valid_model(&p.codex.model){return Err("Use a valid CLI model ID or blank for default".into());}
     if !["default","low","medium","high","max"].contains(&p.claude.effort.as_str())||!["default","minimal","low","medium","high","xhigh"].contains(&p.codex.effort.as_str()){return Err("Invalid CLI thinking effort".into());}
     if !(0..=2000).contains(&p.global_daily)||p.caps.len()!=IDS.len(){return Err("Invalid total cap or provider list".into());}
@@ -34,11 +34,34 @@ fn validate(p:&Policy)->Result<(),String>{
 }
 fn load(db:&Connection)->Result<Policy,String>{
     let s:Option<String>=db.query_row("SELECT value FROM settings WHERE name='ai_usage_policy'",[],|r|r.get(0)).optional().map_err(|_|"Could not load AI settings")?;
-    match s{None=>Ok(defaults()),Some(s)=>{let p=serde_json::from_str(&s).map_err(|_|"Stored AI settings invalid")?;validate(&p)?;Ok(p)}}
+    match s{None=>Ok(defaults()),Some(s)=>{let mut p:Policy=serde_json::from_str(&s).map_err(|_|"Stored AI settings invalid")?;p.caps.remove("groq");validate(&p)?;Ok(p)}}
 }
 pub fn specialist_cli(a:&App)->Result<Option<String>,String>{
-    let db=a.db.lock().map_err(|_|"Database lock")?;
-    Ok(load(&db)?.specialist_cli)
+    let choice = {
+        let db = a.db.lock().map_err(|_| "Database lock")?;
+        load(&db)?.specialist_cli
+    };
+    if choice.as_deref() != Some("auto") {
+        return Ok(choice);
+    }
+    // Keep an existing owner's reviewer route, including a disconnected selection.
+    if providers::selected_reviewer(a).is_some() || free_config().is_ok() {
+        return Ok(None);
+    }
+    let mut enabled = None;
+    for id in ["claude", "codex"] {
+        if providers::cli_enabled(a, id) {
+            enabled.get_or_insert_with(|| id.to_owned());
+            if matches!(cli_accounts::view(a, id)["state"].as_str(), Some("signed_in" | "connected"))
+                && eligible(a, id)?
+            {
+                return Ok(Some(id.to_owned()));
+            }
+        }
+    }
+    // Retain the connected route when its quota or transport failed. An
+    // unrelated gateway must not replace it in the middle of the mission.
+    Ok(enabled)
 }
 pub fn lead(a:&App,id:&str)->Result<Lead,String>{
     let db=a.db.lock().map_err(|_|"Database lock")?;let p=load(&db)?;
@@ -90,12 +113,28 @@ mod tests{
         let mut p=defaults();assert!(validate(&p).is_ok());p.claude.model="--unsafe".into();assert!(validate(&p).is_err());
         p.claude.model="sonnet".into();p.codex.effort="xhigh".into();assert!(validate(&p).is_ok());
     }
+    #[test]
+    fn stored_caps_survive_route_retirement() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE settings(name TEXT PRIMARY KEY,value TEXT NOT NULL)").unwrap();
+        let mut old = defaults();
+        old.specialist_cli = None;
+        old.global_daily = 7;
+        old.caps.insert("groq".into(), Caps { daily: 1, monthly: 2 });
+        old.caps.get_mut("codex").unwrap().daily = 0;
+        db.execute("INSERT INTO settings VALUES('ai_usage_policy',?1)", [serde_json::to_string(&old).unwrap()]).unwrap();
+        let migrated = load(&db).unwrap();
+        assert_eq!(migrated.global_daily, 7);
+        assert_eq!(migrated.caps["codex"].daily, 0);
+        assert!(migrated.specialist_cli.is_none());
+        assert!(!migrated.caps.contains_key("groq"));
+    }
     #[test]fn budget_blocks_after_reservation(){
         let db=Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE settings(name TEXT PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE usage(day TEXT NOT NULL,provider TEXT NOT NULL,requests INTEGER NOT NULL,PRIMARY KEY(day,provider));").unwrap();
-        let mut p=defaults();p.global_daily=10;p.caps.insert("groq".into(),Caps{daily:1,monthly:10});
+        let mut p=defaults();p.global_daily=10;p.caps.insert("claude".into(),Caps{daily:1,monthly:10});
         db.execute("INSERT INTO settings VALUES('ai_usage_policy',?1)",[serde_json::to_string(&p).unwrap()]).unwrap();
-        assert!(reserve_db(&db,"groq",true).is_ok());assert!(reserve_db(&db,"groq",true).is_err());
-        assert!(reserve_db(&db,"openrouter",true).is_ok());assert_eq!(counts(&db,"groq").unwrap(),(1,1));
+        assert!(reserve_db(&db,"claude",true).is_ok());assert!(reserve_db(&db,"claude",true).is_err());
+        assert!(reserve_db(&db,"openrouter",true).is_ok());assert_eq!(counts(&db,"claude").unwrap(),(1,1));
     }
 }

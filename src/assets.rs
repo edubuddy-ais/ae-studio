@@ -69,6 +69,10 @@ pub(crate) fn digest(v: &Option<String>) -> String {
         .unwrap_or_else(|| "missing".into())
 }
 pub(crate) fn write_atomic(p: &FsPath, content: &str) -> ResultApi<()> {
+    install_snapshot(p, content, true)
+}
+
+pub(crate) fn install_snapshot(p: &FsPath, content: &str, replace: bool) -> ResultApi<()> {
     let mut r = [0u8; 12];
     OsRng.fill_bytes(&mut r);
     let tmp = p.with_file_name(format!(".ae-{}.tmp", hex::encode(r)));
@@ -80,7 +84,14 @@ pub(crate) fn write_atomic(p: &FsPath, content: &str) -> ResultApi<()> {
         f.write_all(content.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, p)
+        if replace {
+            fs::rename(&tmp, p)
+        } else {
+            // Link the completed snapshot only if the target still does not exist.
+            fs::hard_link(&tmp, p)?;
+            let _ = fs::remove_file(&tmp);
+            Ok(())
+        }
     })();
     if res.is_err() {
         let _ = fs::remove_file(tmp);
@@ -217,14 +228,14 @@ pub async fn apply(
     } else {
         None
     };
-    let runtime = if let Some(suite) = suite.filter(|_| {
+    let runtime = if let Some(suite) = suite.as_ref().filter(|_| {
         check.as_ref().is_none_or(|(status, _)| matches!(*status, "passed" | "skipped"))
     }) {
         Some(regression::verify(&text, &suite).await)
     } else {
         None
     };
-    let db = a.db.lock().map_err(internal)?;
+    let mut db = a.db.lock().map_err(internal)?;
     require_idle(&db)?;
     let pending: bool = db
         .query_row(
@@ -251,6 +262,20 @@ pub async fn apply(
                 StatusCode::CONFLICT,
                 "Review the current mission revision".into(),
             ));
+        }
+    }
+    if company {
+        let mapping: Option<String> = db.query_row(
+            "SELECT json_extract(r.context,'$.edit_reference.mapping_hash')
+             FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id)
+             WHERE mt.task_id=?1 AND json_extract(r.context,'$.edit_reference.path')=?2",
+            params![task,name], |row| row.get(0),
+        ).optional().map_err(internal)?.flatten();
+        if let Some(expected) = mapping {
+            let mapping_path = target(&a, "default.project.json")?;
+            if digest(&current(&mapping_path)?) != expected {
+                return Err(ApiError(StatusCode::CONFLICT, "Rojo mapping changed. Review a new mission plan.".into()));
+            }
         }
     }
     if let Some((status, detail)) = check {
@@ -286,15 +311,31 @@ pub async fn apply(
         ));
     }
     let new_hash = hash(&text);
-    db.execute(
+    let tx = db.transaction().map_err(internal)?;
+    tx.execute(
         "UPDATE proposals SET state='applying',old_content=?1,applied_hash=?2 WHERE id=?3",
         params![old, new_hash, id],
     )
     .map_err(internal)?;
-    write_atomic(&path, &text)?;
-    db.execute("UPDATE proposals SET state='applied' WHERE id=?1", [id])
-        .map_err(internal)?;
-    Ok(Json(json!({"id":id,"state":"applied","hash":new_hash})))
+    let gameplay_tasks = if company && !a.mock && is_luau {
+        studio_regression::queue_for_write(&tx, task, id, &name)?
+    } else {
+        Vec::new()
+    };
+    // Commit the recovery record before touching the file. The queued tests
+    // cannot claim this write until its state is applied.
+    tx.commit().map_err(internal)?;
+    install_snapshot(&path, &text, old.is_some())?;
+    db.execute("UPDATE proposals SET state='applied' WHERE id=?1", [id]).map_err(internal)?;
+    let memory = if let Some(suite) = suite.as_ref() {
+        // Verification and installation already succeeded. A vault I/O failure
+        // is reported separately from the committed project change.
+        match vault::record_regression(&a, &db, task, &name, &new_hash, suite) {
+            Ok(receipt) => json!({"status":"recorded","receipt":receipt}),
+            Err(reason) => json!({"status":"blocked","detail":reason}),
+        }
+    } else { Value::Null };
+    Ok(Json(json!({"id":id,"state":"applied","hash":new_hash,"gameplay_tasks":gameplay_tasks,"test_memory":memory})))
 }
 pub async fn rollback(
     State(a): State<App>,
@@ -302,7 +343,7 @@ pub async fn rollback(
     Path(id): Path<i64>,
 ) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
-    let db = a.db.lock().map_err(internal)?;
+    let mut db = a.db.lock().map_err(internal)?;
     require_idle(&db)?;
     let (name,old,expected,base):(String,Option<String>,String,String)=db.query_row("SELECT path,old_content,applied_hash,base_hash FROM proposals WHERE id=?1 AND state IN ('applied','applying')",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(internal)?.ok_or_else(||bad("No recoverable proposal"))?;
     let p = target(&a, &name)?;
@@ -319,8 +360,14 @@ pub async fn rollback(
             "Later changes exist; rollback would overwrite them".into(),
         ));
     }
-    db.execute("UPDATE proposals SET state='rolled_back' WHERE id=?1", [id])
+    let tx = db.transaction().map_err(internal)?;
+    tx.execute("UPDATE proposals SET state='rolled_back' WHERE id=?1", [id]).map_err(internal)?;
+    tx.execute("UPDATE tasks SET status='cancelled',result='Approved file write was rolled back'
+                WHERE status='queued' AND id IN
+                (SELECT task_id FROM studio_regression_writes WHERE proposal_id=?1
+                  UNION SELECT triage_task_id FROM studio_regression_writes WHERE proposal_id=?1)", [id])
         .map_err(internal)?;
+    tx.commit().map_err(internal)?;
     Ok(Json(json!({"id":id,"state":"rolled_back"})))
 }
 #[derive(Deserialize)]
@@ -472,12 +519,40 @@ fn delivery_proposal(db: &Connection, task: i64) -> ResultApi<Proposal> {
     if content.trim().is_empty() {
         return Err(bad("Empty replacement"));
     }
+    let base_hash = if let Some((approved_path, digest, _)) = studio_regression::repair_base(db, task)? {
+        if approved_path != path {
+            return Err(bad("The Studio repair targets a different file"));
+        }
+        let checked: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memory_events e WHERE e.task_id=?1
+             AND e.kind=?2 AND json_extract(e.detail,'$.content_hash')=?3
+             AND json_extract(e.detail,'$.status')='passed')",
+            params![task, if script["regression"].is_object() { "delivery_regression" } else { "delivery_syntax" }, hash(&content)],
+            |row| row.get(0),
+        ).map_err(internal)?;
+        if !checked {
+            return Err(bad("The proposed Studio repair needs a passing local check"));
+        }
+        digest
+    } else {
+        script["digest"].as_str().unwrap_or("").into()
+    };
     Ok(Proposal {
         task_id: task,
         path: path.into(),
-        base_hash: script["digest"].as_str().unwrap_or("").into(),
+        base_hash,
         content,
     })
+}
+
+pub(crate) fn stage_studio_repair(a: &App, db: &Connection, task: i64, result: &str) -> ResultApi<()> {
+    if result.lines().any(|line| line.starts_with("AE_LUAU_REPLACEMENT "))
+        && studio_regression::repair_base(db, task)?.is_some()
+    {
+        let proposal = delivery_proposal(db, task)?;
+        store_proposal(a, db, &proposal)?;
+    }
+    Ok(())
 }
 
 /// Queue the newest scoped delivery for file review if its exact source

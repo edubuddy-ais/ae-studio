@@ -1,5 +1,25 @@
 # Ae Studio development progress
 
+## 2026-12-03 · Source verification, project memory and textured previews
+
+- Rojo gameplay tests now check the selected Studio instance and the exact server script source before and after play. A missing or incompatible readback blocks verification.
+- Applied standalone Luau regression results create content-addressed Obsidian receipts. Retrieval detects a changed project file and excludes altered receipts.
+- The existing Blender snapshot renderer now carries UVs and bounded packed textures into the native orbit preview. A real Blender test exported and reimported an embedded-texture GLB and checked its thumbnail pixels and UVs.
+- The Windows GNU release cross-build produces all three executables. The GNU backend imports the MinGW C++ runtime. Native Windows execution and the existing MSVC release path require separate validation.
+
+The pre-push verification reran the locked builds, 48 Rust tests, 26 Python tests, SQLite workflow check, and backend HTTP and gateway smoke suites successfully. The operations suite also passed with real Blender and Luau, including fixture-driven PC/mobile repair and retest. The flame-katana live acceptance attempt remains blocked at provider execution and Studio integration.
+
+## 2026-12-02 · Company execution and verification
+
+- Settings and onboarding share the official Claude Code and Codex session workflow. Account status and inference success are tracked separately. The optional usage test requires owner confirmation.
+- Removed retired reviewer routes, launcher switches, current setup instructions and legacy mascot selection. Saved caps migrate independently. A retired reviewer selection blocks until the owner selects a replacement. Legacy secret names remain in redaction and subprocess filtering.
+- The director can route through eligible subscription CLIs and stage a new Rojo-mapped server script. Scoped proposals check the mapping and source fingerprint. New files use no-overwrite installation and support rollback.
+- Added official Studio window discovery, project-scoped selection, and GUI configuration of startup regression assertions. The test runner owns play, capture, console checks, stop, and recovery. Custom profiles continue to support scripted input sequences.
+- Added a bounded static Luau health scan and on-demand NVIDIA driver sampling. Reports identify the source snapshot and return GPU metrics only when the driver produces a valid measurement.
+- A real Rojo build, Luau compiler run, and Blender export succeeded on Linux. The full prompt produced a mission in a disposable project. Live provider collaboration, Studio gameplay, physical-device testing, and release verification remain open.
+
+
+
 ## Verified checkpoint
 
 The repository began with a README. The supplied v0.5 kit supplied the native Rust desktop, backend, Python helpers, tests, and Roblox Mastery knowledge pack. The original kit remains available as a rollback baseline. The concept images, mascot references, and video were reviewed locally. Reference media stays with the original kit pending a rights review.
@@ -249,3 +269,21 @@ Verification covered 40 Linux backend tests, the desktop tests, the three HTTP s
 - The existing Company mission queue can run opt-in PC and mobile scripted regression profiles after plan approval and delivery dependencies. The profile and MCP configuration digests are bound to the mission snapshot. The runner uses the existing tester employee, project handoff and resource gate, performs no inference, and submits only tool evidence. Verified console assertion failures can queue a single triage task. Advisory QA corrections have a configurable 0–3 retry budget, preserve existing records, and retain normal approval gates.
 - Linux builds and tests exercise the backend and application contracts. The Studio subprocess fixture covers explicit targeting, dropped read recovery, state-confirmed gameplay evidence, scoped receipts and stale rollback. The operations suite exercises a CEO mission through approval, its queued Studio regression, and triage after a failed assertion. The MCP server and model responses in that suite are fixtures.
 - The full acceptance test remains open. No Roblox Studio executable or disposable Studio session was available. The signed-in Codex CLI could not initialize inference in the read-only runtime, and no configured inference keys were exposed. Real Studio schemas and edit behavior, PC/mobile gameplay and engine performance, live provider collaboration, and automatic application and retesting of gameplay repairs are unverified. Console triage and approved repair proposals do not themselves change the open game.
+
+## Scoped Company gameplay and repair verification
+
+- Built on upstream `1fb8bbc`, which includes the scoped Studio session work and the Windows installer wizard.
+- Company scoped Luau writes now queue the approved PC and mobile profiles after file approval. Reports bind to the proposal and source digest, and rollback or a superseded Company revision invalidates outstanding work. The session keeps its original project and Studio target.
+- A reproducible console or runtime measurement failure can trigger a Codex repair against the exact applied source. Local validation precedes staging. Owner approval of the repair queues a fresh Studio round. The stored mission budget bounds rounds, and failed or uncertain cleanup blocks the result.
+- Approved MCP profiles can discover a supported unambiguous play control and basic evidence calls at runtime. The approved profile still supplies the Studio target, expected states, test actions, and acceptance criteria.
+- Local provider configuration and quota eligibility filter the model director's specialist roster. Rules-based assignments remain visible when a model plan cannot be obtained. They do not record a provider turn.
+- Linux validation passed 43 Rust tests, 22 Python unit tests, the SQLite regression, and the backend, gateway, and operations smoke suites. The Studio and provider fixtures verified the exact katana prompt's delegation plan and a scoped PC/mobile write, failed metric, staged repair, retest, and rollback. The official Luau compiler and local Blender were real. Blender exported and inspected an R6 skinned katana with a slash animation.
+- Live verification still requires a disposable Roblox Studio window and compatible MCP server, Rojo or another approved sync path, and authenticated product provider connections. Scoped source verification does not establish which source Roblox Studio loaded. Automatic model insertion, animation asset binding, and end-to-end flame-katana delivery remain open.
+- This Linux workspace had no Roblox Studio executable or configured Studio/Ropilot MCP connection and no Rojo executable. The signed-in Codex CLI failed before inference with a read-only filesystem error while starting its app-server client. Claude and other product provider connections were unavailable here.
+
+## Native Claude Code and Codex account setup
+
+- Settings and first launch share the account controls. The official CLIs own credentials and browser authentication. The app rediscovers existing subscription sessions, separates signed-in status from verified inference, and requires consent before an inference test.
+- Windows discovery checks PATH, standard native install locations, and the official npm Codex binary layout. Installation runs asynchronously through WinGet for Claude Code and Node.js LTS, or npm for Codex. The official installer window displays progress.
+- Custom employee model overrides use the existing project settings store and CLI sandbox. The provider receives the configured model only when running a task.
+- Linux verification used fresh disposable npm installations of Claude Code 2.1.332 and Codex 0.172.0 to check CLI compatibility. The real DRZ backend detected Claude signed out and the existing ChatGPT session in installed Codex 0.172.0-alpha.2. The operations fixture covers login cancellation, device authorization, expired and offline sessions, invalid paths, usage limits, logout, and inference consent. Windows package installation and interactive browser completion still require a Windows test machine and signed-in test accounts.

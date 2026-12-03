@@ -220,7 +220,7 @@ pub async fn external_reserve(
     Json(d): Json<Reserve>,
 ) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
-    if !["groq", "freellmapi"].contains(&d.provider.as_str()) || a.mock {
+    if d.provider != "freellmapi" || a.mock {
         return Err(bad("Free reviewer route required"));
     }
     {

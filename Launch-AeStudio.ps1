@@ -1,9 +1,8 @@
-param([switch]$Mock,[switch]$Groq,[switch]$Live)
+param([switch]$Mock,[switch]$Live)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 if (-not ($Mock -xor $Live)) { throw 'Choose exactly one: -Mock or -Live.' }
-if ($Groq -and -not $Live) { throw '-Groq requires -Live.' }
-$sessionVariables = @('NEXUS_DATA','NEXUS_PROJECT','NEXUS_KNOWLEDGE','NEXUS_VAULT','NEXUS_PORT','NEXUS_MOCK','AE_LOCAL_API_KEY','GROQ_API_KEY','NEXUS_GROQ_FREE_ONLY_CONFIRMED','NEXUS_REVIEWER_ROUTE')
+$sessionVariables = @('NEXUS_DATA','NEXUS_PROJECT','NEXUS_KNOWLEDGE','NEXUS_VAULT','NEXUS_PORT','NEXUS_MOCK','AE_LOCAL_API_KEY','NEXUS_REVIEWER_ROUTE')
 $previous = @{}
 foreach ($name in $sessionVariables) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 $server=$null
@@ -45,11 +44,7 @@ try {
   }
   $env:AE_LOCAL_API_KEY=Read-PrivateKey $localKeyFile
   $env:NEXUS_MOCK=if ($Mock) {'1'} else {'0'}
-  if ($Groq) {
-   if ((Read-Host 'Verify Groq free plan, no paid billing. Type YES') -cne 'YES') {throw 'Groq not enabled.'}
-   $env:GROQ_API_KEY=Read-PrivateKey (Join-Path $env:LOCALAPPDATA 'NEXUS-AI\groq.dpapi')
-   $env:NEXUS_GROQ_FREE_ONLY_CONFIRMED='1';$env:NEXUS_REVIEWER_ROUTE='groq'
-  } else { $env:NEXUS_REVIEWER_ROUTE='freellmapi' }
+  $env:NEXUS_REVIEWER_ROUTE='freellmapi'
   # No implicit paid fallback. Configure vision model IDs explicitly in your private session.
  $server=Start-Process -FilePath $backend -ArgumentList 'serve' -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
  $ready=$false

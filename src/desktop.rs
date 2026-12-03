@@ -130,6 +130,10 @@ struct Studio {
     team_query: String,
     evening: f32,
     appearance_file: Option<PathBuf>,
+    account_setup_file: Option<PathBuf>,
+    account_setup_open: bool,
+    account_confirmation: Option<(String, String)>,
+    account_poll: Instant,
     concept: Option<egui::TextureHandle>,
     sprites: [egui::TextureHandle; 3],
     new_task_open: bool,
@@ -162,6 +166,7 @@ struct Studio {
     checkpoints: checkpoint_ui::CheckpointPanel,
     brain_tab: usize,
     playtest_device: usize,
+    gameplay_marker: String,
     gallery: desktop_gallery::Gallery,
     library_selection: Option<String>,
     library_preview: Option<egui::TextureHandle>,
@@ -197,6 +202,7 @@ struct Studio {
     profile_id: String,
     profile_name: String,
     profile_lead: String,
+    profile_model: String,
     profile_instructions: String,
     profile_skills: String,
     filter: String,
@@ -212,6 +218,7 @@ struct Studio {
     tool_tx: mpsc::Sender<String>,
     tool_rx: mpsc::Receiver<String>,
     mesh: Vec<Tri>,
+    mesh_textures: Vec<egui::TextureHandle>,
     yaw: f32,
     animate: bool,
     auto_refresh: bool,
@@ -220,6 +227,41 @@ struct Studio {
 struct Tri {
     p: [[f32; 3]; 3],
     c: [f32; 3],
+    texture: Option<usize>,
+    uv: Option<[[f32; 2]; 3]>,
+}
+#[derive(serde::Deserialize)]
+struct PreviewTexture { width: usize, height: usize, rgba: String }
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum PreviewSnapshot {
+    Materials(Vec<Tri>),
+    Textured { faces: Vec<Tri>, textures: Vec<PreviewTexture> },
+}
+
+impl PreviewSnapshot {
+    fn decode(self) -> Option<(Vec<Tri>, Vec<egui::ColorImage>)> {
+        use base64::Engine;
+        let (faces, textures) = match self {
+            Self::Materials(faces) => (faces, Vec::new()),
+            Self::Textured { faces, textures } => (faces, textures),
+        };
+        if faces.is_empty() || faces.len() > 3000 || textures.len() > 4 { return None; }
+        let mut images = Vec::new();
+        for t in textures {
+            if !(1..=128).contains(&t.width) || !(1..=128).contains(&t.height) { return None; }
+            let rgba = base64::engine::general_purpose::STANDARD.decode(t.rgba).ok()?;
+            if rgba.len() != 4*t.width*t.height { return None; }
+            images.push(egui::ColorImage::from_rgba_unmultiplied([t.width,t.height], &rgba));
+        }
+        if faces.iter().any(|tri| match (tri.texture, tri.uv) {
+            (Some(i), Some(uv)) => i >= images.len() || !uv.iter().flatten().all(|x| x.is_finite()),
+            (None, None) => false,
+            _ => true,
+        }) { return None; }
+        Some((faces,images))
+    }
 }
 impl Studio {
     fn new(cc: &eframe::CreationContext<'_>, key: String, port: u16) -> Self {
@@ -228,6 +270,8 @@ impl Studio {
         let appearance_file = std::env::var_os("DRZ_APPEARANCE_FILE").map(PathBuf::from)
             .or_else(||std::env::var_os("NEXUS_DATA").map(|dir|PathBuf::from(dir).join("appearance")));
         let appearance=appearance_file.as_ref().and_then(|path|std::fs::read_to_string(path).ok()).unwrap_or_default();
+        let account_setup_file = appearance_file.as_ref().map(|file| file.with_file_name("account-setup-seen"));
+        let account_setup_open = account_setup_file.as_ref().is_some_and(|file| !file.exists());
         let night_theme=appearance.lines().next()==Some("night");
         let animate=!appearance.lines().any(|line|line=="reduced");
         let metal = skin::metal_texture(&ctx);
@@ -256,6 +300,8 @@ impl Studio {
             mark: skin::texture(&cc.egui_ctx,"DRZ Collective mark",include_bytes!("desktop_assets/drz-mark.png")).expect("bundled mark"),
             team_query:String::new(),
             night_theme, evening: if night_theme {1.0}else{0.0},appearance_file,
+            account_setup_file, account_setup_open, account_confirmation: None,
+            account_poll: Instant::now(),
             concept,
             new_task_open: false,
             new_task_pending: false,
@@ -287,6 +333,7 @@ impl Studio {
             checkpoints: checkpoint_ui::CheckpointPanel::default(),
             brain_tab: 0,
             playtest_device: 0,
+            gameplay_marker: String::new(),
             gallery: desktop_gallery::Gallery::new(cc.egui_ctx.clone()),
             library_selection: None,
             library_preview: None,
@@ -320,6 +367,7 @@ impl Studio {
             profile_id: String::new(),
             profile_name: String::new(),
             profile_lead: "codex".into(),
+            profile_model: String::new(),
             profile_instructions: String::new(),
             profile_skills: String::new(),
             filter: String::new(),
@@ -335,6 +383,7 @@ impl Studio {
             tool_tx,
             tool_rx,
             mesh: vec![],
+            mesh_textures: Vec::new(),
             yaw: 0.4,
             animate,
             auto_refresh: true,
@@ -724,7 +773,7 @@ impl Studio {
         });
     }
 }
-fn draw_mesh(p: &egui::Painter, r: Rect, mesh: &[Tri], yaw: f32) {
+fn draw_mesh(p: &egui::Painter, r: Rect, mesh: &[Tri], textures: &[egui::TextureHandle], yaw: f32) {
     p.rect_filled(r, 4., Color32::from_gray(24));
     if mesh.is_empty() {
         p.text(
@@ -757,12 +806,21 @@ fn draw_mesh(p: &egui::Painter, r: Rect, mesh: &[Tri], yaw: f32) {
                 (tri.c[1].clamp(0., 1.) * 255.) as u8,
                 (tri.c[2].clamp(0., 1.) * 255.) as u8,
             );
-            faces.push((depth, points, color));
+            faces.push((depth, points, color, tri));
         }
     }
     faces.sort_by(|a, b| a.0.total_cmp(&b.0));
     let painter = p.with_clip_rect(r);
-    for (_, q, col) in faces {
+    for (_, q, col, tri) in faces {
+        if let (Some(texture), Some(uv)) = (tri.texture.and_then(|i| textures.get(i)), tri.uv) {
+            let mut face = egui::Mesh::with_texture(texture.id());
+            for (pos, [u,v]) in q.into_iter().zip(uv) {
+                face.vertices.push(egui::epaint::Vertex { pos, uv: Pos2::new(u,v), color: Color32::WHITE });
+            }
+            face.add_triangle(0,1,2);
+            painter.add(Shape::mesh(face));
+            continue;
+        }
         painter.add(Shape::convex_polygon(
             q,
             col,
@@ -794,8 +852,19 @@ impl eframe::App for Studio {
             self.refresh()
         }
         if minimized { return; }
+        let providers = self.data("providers");
+        let account_active = ["claude", "codex"].iter().any(|id| providers[*id]["account"]["busy"] == true);
+        if (self.account_setup_open || self.page == 7 || account_active)
+            && self.pending == 0 && self.account_poll.elapsed() >= Duration::from_millis(850)
+            && (account_active || providers.is_null())
+        {
+            self.account_poll = Instant::now();
+            self.send("providers", "/v1/providers", None);
+        }
+        if account_active { ctx.request_repaint_after(Duration::from_millis(850)); }
         self.shell(ctx);
         self.dialogs(ctx);
+        self.account_dialogs(ctx);
         let animated = self.page == 1
             && self.animate
             && items(&self.data("tasks"))

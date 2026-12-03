@@ -1,6 +1,22 @@
-# Ae Studio v0.5 — implementation and validation ledger
+# DRZ Collective implementation and verification roadmap
 
-**Source integration release, not a production-ready executable.** The packaging environment does not contain Rust, Windows, Roblox Studio or Blender. Rust downloads are blocked by DNS/network restrictions. No genuine provider credentials were used, no Roblox uploads were attempted, and no live games or vaults were modified. The native UI and Rust changes are not compiled or rendered here.
+Last reviewed on 2026-12-03. The status applies to the whole phase. Individual checks appear in the evidence column.
+
+| Phase | State | Evidence on this checkout | Open acceptance gate |
+| --- | --- | --- | --- |
+| 1 · Account connections and Windows compilation | Testing | Native Settings and onboarding use the official CLIs. The real Codex account-status command reported ChatGPT sign-in. Claude Code reported signed out. All three Rust binaries cross-compiled for 64-bit Windows GNU. Subprocess fixtures exercised cancellation, expired sessions, limits and connection-test consent. | Run fresh installation, browser sign-in, DPAPI persistence and successful account inference on Windows. |
+| 2 · Director and collaboration | In Development | Company persisted the exact katana prompt as a dependency plan. Loopback tests exercised role handoffs, bounded parallel work, resource locks, cross-review and scoped file delivery. A new server script can use an unambiguous existing Rojo service mapping. | Multiple signed-in providers must produce and review a complete multi-file feature in the same mission. |
+| 3 · Studio and repair | Blocked | A subprocess MCP fixture exercised PC and mobile regressions, failed measurements, bounded repair, retest and rollback. The official Windows launcher and graphical Studio selection are implemented. Playtesting can save project-specific assertion profiles after checking the selected Studio schema and Edit state. | A running Studio with the official MCP connection and a disposable place is required to verify actual input, screenshots, device mode, game behavior, and Edit-mode recovery. |
+| 4 · Memory, missions and recovery | In Development | Digest-bound standalone test receipts in Obsidian distinguish matching source from rolled-back or changed files. Edited receipts are excluded from retrieval. Project-scoped handoffs, owner-verified notes, file checkpoints, stale rollback refusal, and CPU/RAM-aware scheduling have local tests. The optional NVIDIA sampler reads utilization and VRAM from the driver. | Test driver metrics and crash recovery on the target laptop. Verified learning, contradictory knowledge detection and mission-wide rollback need further work. |
+| 5 · Asset production, reuse and references | In Development | Real background Blender exported a rigged fixture-directed katana and animation. A packed-color test verified UV coordinates and texture pixels from both a Blender scene and its receipt-bound GLB. Local tests exercised procedural WAV/PNG production, asset digests, handoffs and reference import. | Verify the native textured viewport on Windows, upload/insertion and synchronized model, animations, VFX and SFX in the selected place. |
+| 6 · Inspector, Discord and UI | In Development | The on-demand inspector compiles bounded Luau snapshots and flags specific source patterns for owner-directed review. Source hashes identify the inspected revision. | Measured Studio diagnostics, the existing DRZ Assistant bot integration, and native Windows UI validation remain open. The bot source and integration contract are absent from this checkout. |
+| 7 · End-to-end and release | Blocked | Rojo 7.7.1 built a disposable Roblox place. Company accepted the full flame-katana prompt, selected departments and scoped a new server script. | Claude was signed out, Codex could not initialize its local state directory in the cloud sandbox, and Roblox Studio was unavailable. No complete katana or playtest receipt was delivered by this run. |
+
+### Main-branch verification on 2026-12-03
+
+The locked Rust desktop test run passed 48 tests. Python discovery passed 26 tests and the standalone SQLite workflow check passed. The native Linux development build and the Windows x64 GNU release cross-build succeeded. The basic HTTP and gateway smoke suites passed. The operations suite also passed with real Blender and Luau, including fixture-driven PC/mobile repair and retest. Windows execution, live provider inference and Studio gameplay remain open as detailed above.
+
+The earlier v0.5 source-package snapshot below records what was available in its original packaging environment. The table above tracks current verification.
 
 ## Added in v0.5
 - Eight native egui/eframe pages backed by local HTTP requests, off the UI thread. Real status, task prompts/results, approved workflow import, retry/pause/stop, file read/fingerprint/stage/apply/rollback, project inventory, memory search/logs, shared prompt skills, resource/request reporting and optional helpers. Simple local mascot animation based on active task state, zero model calls for movement. No Chromium. Visuals are a simplified native implementation, not pixel-identical to the design images.
@@ -10,18 +26,18 @@
 - Original procedural WAV (inherited Rust implementation) and local RGBA VFX ring/glow/streak PNGs; Lua aura template. No full VFX timeline/sound mixer or commercial generative SFX integration.
 - Owner-approved Roblox Assets API multipart upload with type/size/creator/hash validation, zero expected price, receipt and bounded polling. Supports FBX/GLB/Studio-authored model and animation files, PNG/JPEG and audio. No automated insertion/wiring of model and animation IDs, or place publishing. Upload creates a permanent asset, and moderation/permissions still apply.
 - Owner-configured MCP discovery and allowlisted calls including ForgeGUI when its compatible stdio server is available. Shared provider-independent prompt skills, not automatic native plugin installation or uniform support for all provider-specific tools.
-- Windows build/test and launch scripts, locally generated bearer stored with DPAPI, separated default mock data. No secrets bundled; use a replacement Groq key. No automatic paid fallback; upstream billing settings must be verified by owner.
+- Windows build/test and launch scripts, locally generated bearer stored with DPAPI, separated default mock data. No secrets bundled. No automatic paid fallback; upstream billing settings must be verified by owner.
 
-## Tests executed here
+## Historical source-package tests
 - `python tests/test_extensions.py`: 6 passed. Texture header/dimensions, profile restrictions, rejection of external image URL, mocked action/report sequence and cleanup, mocked failure cleanup, upload hash/preflight.
 - `python tests/test_mcp.py`: 1 passed with a simulated stdio server.
 - `python tests/workflow_sql.py`: 1 passed on SQLite fixture.
 - `python -m compileall -q tools tests`: passed.
 - ZIP integrity checked after packaging.
 
-## Not verified / remaining before release
+## Open gates at the original v0.5 snapshot
 - Rust compilation, dependency compatibility, GUI behavior, HTTP end-to-end tests, Windows installer/launcher and DPAPI, actual resource benchmarks. CI is configured but not executed here.
-- Real Claude/Codex/Gemini/Groq/FreeLLMAPI authentication and model responses; provider quota/billing and vision model availability. No claim of working live API connections.
+- Real Claude/Codex/Gemini/FreeLLMAPI authentication and model responses; provider quota/billing and vision model availability. No claim of working live API connections.
 - Actual Roblox/ForgeGUI MCP schemas and tests, physical mobile input, Blender generation/export/snapshot, upload/moderation, and user approval end-to-end.
 - Full autonomous lead tool loop, enforced cross-provider capability sandbox, native provider skill/plugin sync, concurrent collaboration, rich agent office, chat streaming, image/video reference ingestion, graph visualization, textured live 3D, rig/animation editor, fully custom VFX and SFX editors, fully integrated in-game asset upload/assignment, process containment, GPU/CPU monitoring and installer distribution.
 

@@ -1,5 +1,6 @@
 """Exercise local integrations in a live backend with a disposable project and vault."""
 import base64
+import hashlib
 from contextlib import closing, contextmanager
 import json
 import os
@@ -103,7 +104,7 @@ def fixture_gateway():
 
 
 @contextmanager
-def live_backend(binary, folder, gateway_port, company_studio=False):
+def live_backend(binary, folder, gateway_port, company_studio=False, account_fixture=False):
     from test_mcp import FAKE
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -133,38 +134,44 @@ def live_backend(binary, folder, gateway_port, company_studio=False):
         from test_studio_session import SERVER
         mcp.write_text(SERVER, encoding="utf-8")
         spec = {
-            "command": sys.executable, "args": [str(mcp), str(folder / "company-studio.jsonl")],
+            "command": sys.executable, "args": [str(mcp), str(folder / "company-studio.jsonl"),
+                                                 str(folder / "project" / "ScopedRuntime.luau")],
             "allowedTools": ["get_studio_state", "start_stop_play", "screen_capture",
                              "get_console_output", "user_keyboard_input"],
             "companyInspection": {"project":str(folder/"project"), "studio_id":"fixture-instance"},
         }
         mcp_config.write_text(json.dumps({"mcpServers":{"Studio_Compatible_Fixture":spec}}), encoding="utf-8")
         profile = folder / "company-pc.json"
-        profile.write_text(json.dumps({
+        scenario = {
             "device":"pc","server":"Studio_Compatible_Fixture",
             "project":str(folder/"project"),"studio_id":"fixture-instance",
             "confirmed_test_copy":True,"confirmed_device_mode":True,
             "state":{"path":["mode"],"edit":"edit","play":"play"},
             "scenario":"Verify movement", "max_actions":1,
-            "start":{"tool":"start_stop_play","arguments":{"mode":"start"}},
-            "stop":{"tool":"start_stop_play","arguments":{"mode":"stop"}},
-            "capture":{"tool":"screen_capture","arguments":{}},
-            "console":{"tool":"get_console_output","arguments":{}},
             "actions":{"move":{"tool":"user_keyboard_input","arguments":{"key":"W"}}},
-            "regression":{"sequence":["move"],"expect_console":["FIXTURE_MOVED"]},
-        }), encoding="utf-8")
+            "regression":{"sequence":["move"],"expect_console":["FIXTURE_MOVED"],
+                          "measurements":{"frame_ms":{"max":25}}},
+        }
+        profile.write_text(json.dumps(scenario), encoding="utf-8")
+        mobile = folder / "company-mobile.json"
+        mobile.write_text(json.dumps(dict(scenario, device="mobile")), encoding="utf-8")
         env["AE_COMPANY_PC_REGRESSION"] = str(profile)
+        env["AE_COMPANY_MOBILE_REGRESSION"] = str(mobile)
     if os.name != "nt":
         cli = folder / "codex-fixture"
         cli.write_text(
             "#!/usr/bin/env python3\nimport sys\n"
-            "if sys.argv[1:] == ['login', 'status']: raise SystemExit(0)\n"
+            "if sys.argv[1:] == ['login', 'status']: print('Logged in using ChatGPT'); raise SystemExit(0)\n"
             "assert '--sandbox' in sys.argv and 'read-only' in sys.argv and sys.argv[-1] == '-'\n"
             "text = sys.stdin.read()\n"
-            "assert 'SharedAccountVerification' in text or 'MissionCompilerCheck' in text or 'KatanaRuntimeCheck' in text or ('Review progression constraints.' in text and 'Updated stability' in text), text\n"
+            "assert 'SharedAccountVerification' in text or 'MissionCompilerCheck' in text or 'KatanaRuntimeCheck' in text or 'Triage the failed Studio regression' in text or ('Review progression constraints.' in text and 'Updated stability' in text), text\n"
+            "if 'Review progression constraints.' in text: assert sys.argv[sys.argv.index('--model')+1] == 'fixture-model'\n"
             "expected='qa-engineer' if 'SharedAccountVerification' in text else 'codex'\n"
             "assert 'Ae Studio Academy handbook for '+expected in text, text\n"
-            "if 'AE_LUAU_REPLACEMENT' in text and 'KatanaRuntimeCheck' in text:\n"
+            "if 'Triage the failed Studio regression' in text:\n"
+            " import json\n"
+            " print('AE_LUAU_REPLACEMENT '+json.dumps('return {abilities=function() return 5 end} -- fixture repair applied'))\n"
+            "elif 'AE_LUAU_REPLACEMENT' in text and 'KatanaRuntimeCheck' in text:\n"
             " import json\n"
             " number = 5 if 'AE_COMPILER_CORRECTION' in text else 4\n"
             " print('AE_LUAU_REPLACEMENT '+json.dumps('return {abilities=function() return '+str(number)+' end}'))\n"
@@ -192,11 +199,49 @@ def live_backend(binary, folder, gateway_port, company_studio=False):
             for frame,angle in [(1,0),(7,-55),(11,65),(21,0)]
         ]}}
         claude.write_text("#!/usr/bin/env python3\nimport sys\n"
-                          "if sys.argv[1:] == ['auth','status']: raise SystemExit(0)\n"
+                          "if sys.argv[1:] == ['auth','status']: print('{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'); raise SystemExit(0)\n"
                           "assert 'ModelDeliveryVerification' in sys.stdin.read()\n"
                           + f"print({('AE_BLENDER_RECIPE '+json.dumps(model))!r})\n",encoding="utf-8")
         claude.chmod(0o700)
         env["NEXUS_CLAUDE_EXE"]=str(claude)
+    if account_fixture:
+        terminal = folder / "x-terminal-emulator"
+        terminal.write_text('#!/bin/sh\nshift\nexec "$@"\n', encoding="utf-8")
+        terminal.chmod(0o700)
+        env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
+        cli.write_text(
+            """#!/usr/bin/env python3
+from pathlib import Path
+import sys, time
+state = Path(__file__).with_suffix('.state')
+mode = state.read_text() if state.exists() else 'account'
+args = sys.argv[1:]
+if args == ['--version']:
+    print('codex-cli 0.0.1')
+elif args == ['login', '--help']:
+    print('--device-auth')
+elif args == ['login', 'status']:
+    if mode == 'expired':
+        sys.exit('Authentication expired')
+    if mode == 'offline':
+        sys.exit('Connection failed')
+    if mode in ('account', 'quota'):
+        print('Logged in using ChatGPT')
+    else:
+        sys.exit('Not logged in')
+elif args == ['login']:
+    time.sleep(30)
+elif args == ['login', '--device-auth']:
+    state.write_text('account')
+elif args == ['logout']:
+    state.write_text('signed_out')
+else:
+    assert sys.stdin.read().startswith('Reply with DRZ_CONNECTION_OK')
+    if mode == 'quota':
+        sys.exit('Usage limit reached')
+    print('DRZ_CONNECTION_OK')
+""", encoding="utf-8")
+        env["NEXUS_CLAUDE_EXE"] = str(folder / "invalid-claude-path")
     shutil.copytree(ROOT / "knowledge", folder / "knowledge")
     (folder / "vault").mkdir()
     token = subprocess.check_output([binary, "key-create", "operations-fixture"], env=env, text=True).splitlines()[-1]
@@ -255,9 +300,72 @@ def check_company_studio_regression(binary):
             evidence = json.loads(finished["result"])
             assert evidence["play_state_confirmed"] and evidence["edit_state_restored"]
             assert evidence["expected_console"]["FIXTURE_MOVED"]
+            assert evidence["measurements"]["frame_ms"]["observed_max"] == 16.5
             assert (folder/"playtests"/str(task["id"])/"01.png").exists()
             assert any(e["kind"] == "retrieve" and e["task"] == task["id"] for e in reviewed["trace"])
             assert all(str(folder/"company-pc.json") not in str(call) for call in fixture)
+            if os.name != "nt":
+                req("/v1/providers/codex/enable-cli", {})
+                source = folder/"project"/"ScopedRuntime.luau"
+                source.write_text("return {abilities=function() return 1 end}", encoding="utf-8")
+                source.with_suffix(".regression.json").write_text(json.dumps({
+                    "cases":[{"name":"abilities","function":"abilities","args":[],"expected":5}],
+                }), encoding="utf-8")
+                scoped = req("/v1/company/chat", {
+                    "instruction":"Prepare KatanaRuntimeCheck",
+                    "inspect_studio":True,"propose_script":True,
+                    "references":["ScopedRuntime.luau","ScopedRuntime.regression.json"],
+                }, status=202)
+                scoped_path = f"/v1/company/chat/{scoped['thread']}"
+                scoped_decision = f"/v1/studio/missions/{scoped['workflow']}/decision"
+                planned_scope = wait_until(req, scoped_path, lambda state: state["plan_ready"])
+                req(scoped_decision, {"phase":"plan","decision":"approve",
+                                      "snapshot_hash":planned_scope["plan_hash"]})
+                proposal_ready = wait_until(req, scoped_path, lambda state: state["delivery_ready"])
+                assert not any("Studio regression" in (t["concept"] or "") for t in proposal_ready["tasks"])
+                accepted = req(scoped_decision, {"phase":"delivery","decision":"approve",
+                                                 "snapshot_hash":proposal_ready["delivery_hash"]})
+                assert "return 1" in source.read_text(encoding="utf-8")
+                req("/v1/queue/pause", {"paused":True})
+                receipt = req(f"/v1/proposals/{accepted['proposal']}/apply", {})
+                assert len(receipt["gameplay_tasks"]) == 2
+                assert all(req(f"/v1/tasks/{task}")["status"] == "queued" for task in receipt["gameplay_tasks"])
+                req("/v1/queue/pause", {"paused":False})
+                checked = wait_until(req, scoped_path, lambda state: any(
+                    t["concept"] == "Studio evidence triage" and t["status"] == "completed" for t in state["tasks"]))
+                completed = [t for t in checked["tasks"] if t["id"] in receipt["gameplay_tasks"]]
+                assert {t["agent"] for t in completed} == {"pc-18-plus", "mobile-18-plus"}
+                for task in completed:
+                    assert task["status"] == "failed", task
+                    gameplay = json.loads(task["result"])
+                    assert gameplay["project_write"] == {"proposal":accepted["proposal"],"source_hash":receipt["hash"]}
+                    assert gameplay["edit_state_restored"] and not gameplay["measurements"]["frame_ms"]["passed"]
+                assert "fixture repair applied" not in source.read_text(encoding="utf-8")
+                repairs = [t for t in checked["tasks"] if t["concept"] == "Studio evidence triage"]
+                assert len(repairs) == 1 and repairs[0]["agent"] == "codex"
+                assert checked["stage"] == "awaiting_repair_approval"
+                pending = next(change for change in checked["project_changes"] if change["task"] == repairs[0]["id"])
+                assert pending["state"] == "pending"
+                staged = req(f"/v1/company/deliveries/{repairs[0]['id']}/stage", {})
+                assert staged["id"] == pending["id"]
+                assert "fixture repair applied" not in source.read_text(encoding="utf-8")
+                fixed = req(f"/v1/proposals/{staged['id']}/apply", {})
+                assert "fixture repair applied" in source.read_text(encoding="utf-8")
+                assert set(fixed["gameplay_tasks"]).isdisjoint(receipt["gameplay_tasks"])
+                assert len(fixed["gameplay_tasks"]) == 2
+                retested = wait_until(req, scoped_path, lambda state: state["studio_reports"] == 4)
+                for task in retested["tasks"]:
+                    if task["id"] in fixed["gameplay_tasks"]:
+                        assert task["status"] == "awaiting_approval", task
+                        gameplay = json.loads(task["result"])
+                        assert gameplay["project_write"]["source_hash"] == fixed["hash"]
+                        assert gameplay["edit_state_restored"] and gameplay["measurements"]["frame_ms"]["passed"]
+                assert retested["stage"] == "accepted_advisory"
+                assert req(f"/v1/proposals/{staged['id']}/rollback", {})["state"] == "rolled_back"
+                assert "fixture repair applied" not in source.read_text(encoding="utf-8")
+                assert req(f"/v1/proposals/{accepted['proposal']}/rollback", {})["state"] == "rolled_back"
+                assert "return 1" in source.read_text(encoding="utf-8")
+                print("Scoped PC/mobile fixture failed a metric, staged one repair, passed new gameplay tests, and rolled back both exact writes")
             profile = folder/"company-pc.json"
             scenario = json.loads(profile.read_text(encoding="utf-8"))
             scenario["regression"]["expect_console"] = ["MISSING_FIXTURE_ASSERTION"]
@@ -357,6 +465,33 @@ def run_blender(env):
     assert any(item["type"] == "MESH" for item in inspected["objects"])
     preview = json.loads(call(scene, "preview").read_text())
     assert 0 < len(preview) <= 3000 and all(len(row["p"]) == 3 for row in preview)
+    textured = data/"packed-colour.blend"
+    setup = """import bpy
+mat=bpy.data.materials.new('Packed'); mat.use_nodes=True
+image=bpy.data.images.new('Four colours',width=2,height=2)
+image.pixels[:]=[1,0,0,1, 0,1,0,1, 0,0,1,1, 1,1,1,1]
+image.pack()
+node=mat.node_tree.nodes.new('ShaderNodeTexImage');node.image=image
+mat.node_tree.links.new(node.outputs['Color'],mat.node_tree.nodes.get('Principled BSDF').inputs['Base Color'])
+cube=bpy.data.objects['Cube'];cube.data.materials.clear();cube.data.materials.append(mat)
+bpy.ops.wm.save_as_mainfile(filepath=TARGET)
+""".replace("TARGET", repr(str(textured)))
+    subprocess.run([env.get("AE_BLENDER_EXE") or shutil.which("blender"), "--background",
+                    "--factory-startup", "--disable-autoexec","--python-exit-code","1","--python-expr",setup],
+                   env=env,check=True,timeout=60,stdout=subprocess.DEVNULL)
+    packed = json.loads(call(textured,"preview").read_text())
+    assert packed["textures"][0]["width"] == 2
+    assert set(base64.b64decode(packed["textures"][0]["rgba"])[0::4]) == {0,255}
+    assert any(face["texture"] == 0 and len(face["uv"]) == 3 for face in packed["faces"])
+    exported = call(textured, "glb")
+    generated = data/"generated-models"/"packed-colour.glb"
+    generated.parent.mkdir(exist_ok=True)
+    exported.replace(generated)
+    digest = hashlib.sha256(generated.read_bytes()).hexdigest()
+    result = subprocess.check_output(helper+[str(generated),"preview",digest],cwd=ROOT,env=env,text=True,timeout=120)
+    assert json.loads(Path(json.loads(result)["path"]).read_text())["textures"]
+    textured.unlink()
+    print("Real Blender produced UV and packed texture pixels for both a blend file and a receipt-bound GLB")
     assert call(scene, "glb").read_bytes().startswith(b"glTF")
     assert call(scene, "fbx").read_bytes().startswith(b"Kaydara FBX Binary")
     assert not any(p.name.endswith(".blend") for p in data.iterdir())
@@ -611,11 +746,22 @@ def check_katana_runtime(req, folder):
     req(f"/v1/proposals/{wrong['id']}/apply", {}, status=400)
     assert target.read_text() == original
     proposal = f"/v1/proposals/{accepted['proposal']}"
-    req(proposal + "/apply", {})
+    applied = req(proposal + "/apply", {})
+    memory = applied["test_memory"]
+    assert memory["status"] == "recorded" and len(memory["receipt"]) == 64
+    receipt_file, = (folder/"vault").rglob(memory["receipt"]+".md")
+    suite_digest = next(line.split()[-1] for line in receipt_file.read_text().splitlines() if line.startswith("Test suite SHA-256:"))
+    def search_receipts():
+        return [n for n in req("/v1/memory/search", {"query":suite_digest}) if n.get("evidence_kind") == "standalone_regression"]
+    assert "still matches" in search_receipts()[0]["excerpt"]
     assert target.read_text() == "return {abilities=function() return 5 end}"
     assert not req(thread)["actual_game_changes_verified"]
     req(proposal + "/rollback", {})
     assert target.read_text() == original
+    assert "Historical result" in search_receipts()[0]["excerpt"]
+    with receipt_file.open("a") as file:
+        file.write("Altered note")
+    assert not search_receipts()
     print("Real standalone Luau caught a behavior defect, retested a fixture-authored correction, rejected a bad apply, and verified rollback")
 
 
@@ -646,10 +792,8 @@ def check_project_director(req):
 def check_fire_sword_plan(req):
     req("/v1/queue/pause", {"paused": True})
     sent = req("/v1/company/chat", {
-        "instruction": "Create a professional stylized flame katana for an R6 Roblox character with five unique "
-                       "abilities, custom models, fluid animations, layered flame VFX, synchronized sound "
-                       "effects and optimized combat scripts. Integrate everything into Roblox Studio and test "
-                       "the completed weapon and correct discovered problems."
+        "instruction": "Create a high-quality flame katana with a custom 3D model, R6 combat animations, "
+                       "five functional abilities, custom flame VFX, synchronized SFX and mobile-compatible controls."
     }, status=202)
     path = f"/v1/company/chat/{sent['thread']}"
     detail = req(path)
@@ -667,7 +811,7 @@ def check_fire_sword_plan(req):
     assert delivery["codex"]["id"] in delivery["qa-engineer"]["depends_on"]
     assert detail["actual_game_changes_verified"] is False
     req(path + "/control", {"expected_revision": 1, "command": "stop"})
-    print("Fire-sword prompt produced a bounded multi-department plan with explicit dependencies")
+    print("Exact flame-katana acceptance prompt produced a bounded dependency plan in the fixture")
 
 def check_local_qa_correction(req, calls):
     sent = req("/v1/company/chat", {
@@ -818,10 +962,10 @@ def main():
             req("/v1/memory/verified/retired/archive", {"expected":inspected["revision"]})
             assert not req("/v1/memory/search",{"query":"uniqueobsoleteword"})
 
-            profile = {"id": "custom-quest", "name": "Quest specialist", "lead": "codex",
+            profile = {"id": "custom-quest", "name": "Quest specialist", "lead": "codex", "model": "fixture-model",
                        "instructions": "Review progression constraints.", "skills": ["roblox-engineering"]}
             req("/v1/agents/profiles", profile)
-            assert any(p["id"] == profile["id"] for p in req("/v1/agents"))
+            assert next(p for p in req("/v1/agents") if p["id"] == profile["id"])["model"] == "fixture-model"
             task = {"agent": profile["id"], "prompt": "Review a quest"}
             first = req("/v1/tasks", task, status=202)
             assert req("/v1/tasks", task, status=202)["id"] == first["id"]
@@ -966,6 +1110,96 @@ def main():
     print("Live local workflow, vault, profiles, external tool exclusion and vision fixture passed")
 
 
+def check_new_rojo_script(binary):
+    if os.name == "nt" or not os.environ.get("AE_LUAU_COMPILE"):
+        return
+    with tempfile.TemporaryDirectory() as temp, fixture_gateway() as (port, _):
+        folder = Path(temp)
+        with live_backend(binary, folder, port) as (req, _):
+            project = folder / "project"
+            (project / "src/server").mkdir(parents=True)
+            config = project / "default.project.json"
+            mapping = json.dumps({"name":"Disposable", "tree":{"$className":"DataModel",
+                "ServerScriptService":{"Server":{"$path":"src/server"}}}})
+            config.write_text(mapping)
+            policy = req("/v1/settings/ai")["policy"]
+            policy["specialist_cli"] = None
+            req("/v1/settings/ai", policy)
+            req("/v1/providers/codex/enable-cli", {})
+            req("/v1/queue/pause", {"paused":False})
+            sent = req("/v1/company/chat", {"instruction":"Create a Luau script for MissionCompilerCheck"}, status=202)
+            path = f"/v1/company/chat/{sent['thread']}"
+            decide = f"/v1/studio/missions/{sent['workflow']}/decision"
+            plan = wait_until(req, path, lambda s:s["plan_ready"])
+            edit = plan["context"]["edit_reference"]
+            target = project / edit["path"]
+            assert edit["digest"] == "missing" and not target.exists()
+            assert edit["studio_path"] == "game.ServerScriptService.Server." + target.name.removesuffix(".server.luau")
+            req(decide, {"phase":"plan","decision":"approve","snapshot_hash":plan["plan_hash"]})
+            ready = wait_until(req, path, lambda s:s["delivery_ready"])
+            accepted = req(decide, {"phase":"delivery","decision":"approve","snapshot_hash":ready["delivery_hash"]})
+            proposal = f"/v1/proposals/{accepted['proposal']}"
+            req("/v1/queue/pause", {"paused":True})
+            config.write_text(mapping+" ")
+            req(proposal+"/apply", {}, status=409)
+            config.write_text(mapping)
+            target.write_text("external edit")
+            req(proposal+"/apply", {}, status=409)
+            assert target.read_text() == "external edit"
+            target.unlink()
+            req(proposal+"/apply", {})
+            assert target.read_text() == "return 23"
+            report = req("/v1/project/health")
+            assert report["checked"] == 1 and not report["findings"]
+            req(proposal+"/rollback", {})
+            assert not target.exists()
+            print("Rojo-mapped script creation, changed mapping/file rejection, real compiler check and rollback passed with a CLI fixture")
+
+
+def check_cli_accounts(binary):
+    if os.name == "nt":
+        return
+    with tempfile.TemporaryDirectory() as temp, fixture_gateway() as (port, _):
+        folder = Path(temp)
+        with live_backend(binary, folder, port, account_fixture=True) as (req, _):
+            state_file = folder / "codex-fixture.state"
+            cli = folder / "codex-fixture"
+            endpoint = "/v1/providers/codex/account"
+
+            def state(expected, agent="codex"):
+                return wait_until(req, "/v1/providers", lambda result:
+                    result[agent]["account"]["state"] == expected and not result[agent]["account"]["busy"])[agent]
+
+            existing = state("signed_in")
+            assert existing["enabled"] and existing["account"]["version"] == "codex-cli 0.0.1"
+            assert "invalid" in state("connection_failed", "claude")["account"]["detail"]
+            req(endpoint, {"action":"test"}, status=400)
+            req(endpoint, {"action":"install"}, status=400)
+            req(endpoint, {"action":"test","confirmed":True})
+            state("connected")
+            for mode, expected in [("expired", "authentication_expired"), ("offline", "connection_failed"), ("signed_out", "not_signed_in")]:
+                state_file.write_text(mode)
+                req(endpoint, {"action":"probe"})
+                assert not state(expected)["enabled"]
+            req(endpoint, {"action":"login"})
+            wait_until(req, "/v1/providers", lambda result: result["codex"]["account"]["state"] == "awaiting_authentication")
+            req(endpoint, {"action":"cancel"})
+            state("not_signed_in")
+            req(endpoint, {"action":"device"})
+            state("signed_in")
+            state_file.write_text("quota")
+            req(endpoint, {"action":"test","confirmed":True})
+            state("usage_limit_reached")
+            req(endpoint, {"action":"logout","confirmed":True})
+            state("not_signed_in")
+            cli.rename(folder / "old-codex-cli")
+            req(endpoint, {"action":"probe"})
+            assert not state("connection_failed")["enabled"]
+    print("CLI account fixture verified status detection, consent, cancellation, device fallback, quota, and logout")
+
+
 if __name__ == "__main__":
     main()
+    check_new_rojo_script(Path(sys.argv[1]).resolve())
     check_company_studio_regression(Path(sys.argv[1]).resolve())
+    check_cli_accounts(Path(sys.argv[1]).resolve())

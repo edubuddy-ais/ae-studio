@@ -414,7 +414,13 @@ pub async fn decision(State(a):State<App>,h:HeaderMap,Path(id):Path<i64>,Json(d)
 pub fn allow_retry(db:&Connection,id:i64)->ResultApi<()>{
     let membership:Option<(String,String)>=db.query_row("SELECT sm.state,mt.phase FROM studio_mission_tasks mt JOIN studio_missions sm ON sm.workflow_id=mt.workflow_id WHERE mt.task_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(internal)?;
     if let Some((s,p))=membership {
-        if !((s=="planning"&&p=="planning")||(s=="approved"&&p=="delivery")){return Err(bad("Mission phase is locked by the boss"));}
+        let applied_regression = s == "accepted" && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM studio_regression_writes w JOIN proposals p ON p.id=w.proposal_id
+             JOIN studio_mission_tasks mt ON mt.task_id=w.task_id JOIN company_revisions r USING(workflow_id)
+             JOIN company_threads c ON c.id=r.thread_id AND c.active_revision=r.revision
+             WHERE (w.task_id=?1 OR w.triage_task_id=?1) AND p.state='applied')", [id], |row| row.get::<_, bool>(0),
+        ).map_err(internal)?;
+        if !((s=="planning"&&p=="planning")||(s=="approved"&&p=="delivery")||applied_regression){return Err(bad("Mission phase is locked by the boss"));}
     }
     Ok(())
 }

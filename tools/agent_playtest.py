@@ -2,7 +2,8 @@
 AI chooses ONLY between approved action IDs, never arbitrary arguments or code.
 No fabricated results, no game editing, no uploads/publishing.
 """
-import base64, json, os, pathlib, re, time, urllib.request, urllib.error
+import base64, json, math, os, pathlib, re, time, urllib.request, urllib.error
+from collections import Counter
 from mcp_bridge import (Client, SECRET_NAMES, TRANSPORT_ERRORS, state_data, studio_scope,
                         targeted_call)
 
@@ -63,6 +64,25 @@ def validate_play_controls(start, stop):
         return
     raise ValueError('The Studio schema must provide an explicit supported start and stop direction')
 
+def discover_play_controls(schema):
+    candidates = []
+    for field, spec in schema.get('properties', {}).items():
+        if field in ('start', 'is_start', 'play', 'is_playing') and spec.get('type') == 'boolean':
+            candidates.append((field, True, False))
+        if field in ('mode', 'action') and spec.get('type') == 'string':
+            choices = [value for value in spec.get('enum', []) if isinstance(value, str)]
+            starts = [value for value in choices if value.lower() in ('start', 'play')]
+            stops = [value for value in choices if value.lower() == 'stop']
+            if len(starts) == len(stops) == 1:
+                candidates.append((field, starts[0], stops[0]))
+    if len(candidates) != 1:
+        raise ValueError('Studio play controls are ambiguous or unsupported; supply explicit approved start and stop')
+    field, start, stop = candidates[0]
+    return {
+        key: {'tool':'start_stop_play', 'arguments':{field:value}}
+        for key, value in [('start', start), ('stop', stop)]
+    }
+
 def validate_profile(p,device):
     server = p.get('server', 'Roblox_Studio')
     if not isinstance(server, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', server):
@@ -86,18 +106,25 @@ def validate_profile(p,device):
             raise ValueError('Configure distinct Edit and Play state values from get_studio_state')
     elif p.get('select',{}).get('tool') != 'set_active_studio' or not isinstance(p['select'].get('arguments'),dict) or not p['select']['arguments']:
         raise ValueError('Select an explicit legacy Studio instance')
-    for field,tool in [('start','start_stop_play'),('stop','start_stop_play'),('capture','screen_capture'),('console','get_console_output')]:
+    required_calls = [('start','start_stop_play'),('stop','start_stop_play'),('capture','screen_capture'),('console','get_console_output')]
+    for field,tool in required_calls:
+        if modern and field not in p and field in ('capture', 'console'):
+            continue
+        if modern and field in ('start', 'stop') and 'start' not in p and 'stop' not in p:
+            continue
         if p.get(field,{}).get('tool')!=tool or not isinstance(p[field].get('arguments'),dict):raise ValueError(f'Configure actual schema for {field}')
-    if not p['start']['arguments'] or not p['stop']['arguments'] or p['start']['arguments']==p['stop']['arguments']:raise ValueError('Select explicit Studio and distinct start/stop arguments')
-    if modern:
-        validate_play_controls(p['start']['arguments'], p['stop']['arguments'])
+    if 'start' in p:
+        if not p['start']['arguments'] or not p['stop']['arguments'] or p['start']['arguments']==p['stop']['arguments']:raise ValueError('Select explicit Studio and distinct start/stop arguments')
+        if modern:
+            validate_play_controls(p['start']['arguments'], p['stop']['arguments'])
     actions=p.get('actions',{})
-    if not isinstance(actions,dict) or not 1<=len(actions)<=12:raise ValueError('Configure 1–12 actions')
+    if not isinstance(actions,dict) or len(actions)>12 or not actions and 'regression' not in p:
+        raise ValueError('Configure up to 12 actions. Interactive reviewers need at least one action.')
     for name,a in actions.items():
         if not re.fullmatch(r'[a-zA-Z0-9_-]{1,40}',name) or a.get('tool') not in ALLOWED_ACTIONS or not isinstance(a.get('arguments'),dict):raise ValueError('Invalid action')
     if 'regression' in p:
         regression = p['regression']
-        if not isinstance(regression, dict) or set(regression) - {'sequence', 'expect_console', 'reject_console'}:
+        if not isinstance(regression, dict) or set(regression) - {'sequence', 'expect_console', 'reject_console', 'measurements'}:
             raise ValueError('Invalid regression profile')
         sequence = regression.get('sequence', [])
         if not isinstance(sequence, list) or len(sequence) > p['max_actions'] or any(
@@ -115,7 +142,41 @@ def validate_profile(p,device):
             raise ValueError('A regression needs a positive console assertion')
         if set(regression['expect_console']).intersection(regression.get('reject_console', [])):
             raise ValueError('Expected and rejected markers must differ')
+        measurements = regression.get('measurements', {})
+        if not isinstance(measurements, dict) or len(measurements) > 8:
+            raise ValueError('Configure up to eight runtime measurements')
+        for name, bounds in measurements.items():
+            if not re.fullmatch(r'[a-z][a-z0-9_]{0,39}', name):
+                raise ValueError('Invalid runtime measurement name')
+            if not isinstance(bounds, dict) or not bounds or set(bounds) - {'min', 'max'}:
+                raise ValueError('Runtime measurement requires min or max')
+            if any(type(value) not in (float, int) or abs(value) > 1e15 or not math.isfinite(value)
+                   for value in bounds.values()) or bounds.get('min', -math.inf) > bounds.get('max', math.inf):
+                raise ValueError('Invalid runtime measurement bounds')
     return p
+
+def runtime_measurements(console, names):
+    """Read measurements emitted by the approved gameplay test harness."""
+    samples = Counter()
+    for name, value in re.findall(
+        r'\bDRZ_METRIC ([a-z][a-z0-9_]{0,39})=(-?\d{1,16}(?:\.\d{1,12})?)(?=\s|$)', console,
+    ):
+        if name in names:
+            samples[name, float(value)] += 1
+    return samples
+
+def measurement_results(samples, definitions):
+    results = {}
+    for name, bounds in definitions.items():
+        values = [value for metric, value in samples if metric == name]
+        results[name] = {
+            'observed_min': min(values, default=None),
+            'observed_max': max(values, default=None),
+            'limits': bounds,
+            'passed': bool(values) and min(values) >= bounds.get('min', -math.inf)
+                      and max(values) <= bounds.get('max', math.inf),
+        }
+    return results
 
 def choose(task,context,persona,scenario,actions,history,observed,images,final=False):
     if not images:raise RuntimeError('No supported screenshot returned; cannot perform visual gameplay review')
@@ -165,6 +226,10 @@ def prepare_session(client, profile, spec):
     else:
         keys.append('state_call')
         profile = dict(profile, state_call={'tool':'get_studio_state'})
+        profile.setdefault('capture', {'tool':'screen_capture'})
+        profile.setdefault('console', {'tool':'get_console_output'})
+        if 'start' not in profile:
+            profile.update(discover_play_controls(schemas.get('start_stop_play', {})))
     bound = dict(profile)
     for key in keys:
         name, args = targeted_call(profile[key], target, allowed, schemas)
@@ -199,6 +264,8 @@ def one(client,p,age,device,recover_stop=None,task_api=None):
     fresh = set()
     play_confirmed = False
     stop_confirmed = False
+    samples = Counter()
+    definitions = regression.get('measurements', {}) if regression is not None else {}
     expected = regression['expect_console'] if regression is not None else []
     rejected = regression.get('reject_console', []) if regression is not None else []
     try:
@@ -213,6 +280,7 @@ def one(client,p,age,device,recover_stop=None,task_api=None):
                      if 'state_call' in p else client.call(console['tool'], console['arguments']))
             baseline, _ = evidence_parts(reply)
             before = {marker: baseline.count(marker) for marker in expected + rejected}
+            baseline_samples = runtime_measurements(baseline, definitions)
         task_api(f'playtests/{tid}/check',{})
         started=True # attempt cleanup even if start response fails
         if 'state_call' in p:
@@ -244,14 +312,18 @@ def one(client,p,age,device,recover_stop=None,task_api=None):
                 data=images[0]['image_url']['url'];mime=data.split(';',1)[0];ext={'data:image/png':'png','data:image/jpeg':'jpg','data:image/webp':'webp'}[mime]
                 (directory/f'{i:02d}.{ext}').write_bytes(base64.b64decode(data.split(',',1)[1]))
             (directory/f'{i:02d}.json').write_text(json.dumps({'capture_text':t,'console':l,'capture_tool_ms':capture_ms},ensure_ascii=False),encoding='utf-8')
+            task_api(f'playtests/{tid}/check',{})
             if regression is not None:
                 fresh.update(marker for marker in before if l.count(marker) > before[marker])
+                samples |= runtime_measurements(l, definitions) - baseline_samples
                 if i == limit:
                     missing = [marker for marker in expected if marker not in fresh]
                     forbidden = [marker for marker in rejected if marker in fresh]
                     if missing or forbidden:
                         error = 'Console assertions failed. See expected and rejected markers in the report.'
-                    report = f'Studio console assertions {"failed" if error else "passed"}. {len(history)} scripted actions.'
+                    elif any(not metric['passed'] for metric in measurement_results(samples, definitions).values()):
+                        error = 'Runtime measurements missing or outside limits. See measurement results.'
+                    report = f'Studio regression {"failed" if error else "passed"}. {len(history)} scripted actions.'
                     break
                 action = regression['sequence'][i]
                 history.append({'step':i,'choice':action})
@@ -297,6 +369,7 @@ def one(client,p,age,device,recover_stop=None,task_api=None):
             summary['mode'] = 'studio_console_regression'
             summary['expected_console'] = {marker: marker in fresh for marker in expected}
             summary['rejected_console'] = {marker: marker in fresh for marker in rejected}
+            summary['measurements'] = measurement_results(samples, definitions)
         # Bound the serialized report without slicing valid JSON or UTF-8.
         encoded = json.dumps(summary, ensure_ascii=False)
         if len(encoded.encode('utf-8')) > 48000:
@@ -308,7 +381,37 @@ def one(client,p,age,device,recover_stop=None,task_api=None):
         raise RuntimeError('Playtest did not reach review. Check the task and its vault handoff.')
     return tid
 
-def run(config,profile,device,task_api=None,automatic=False):
+class StudioSourceMismatch(ValueError):
+    pass
+
+def verify_studio_source(client, profile, spec, receipt):
+    import hashlib
+    path, expected = receipt
+    if not re.fullmatch(r'game\.ServerScriptService(?:\.[A-Za-z0-9_]+)+', path) or not re.fullmatch(r'[a-f0-9]{64}', expected):
+        raise StudioSourceMismatch('Invalid Rojo source binding')
+    schemas = {t['name']:t.get('inputSchema', {}) for t in client.tools(timeout=5)}
+    props = schemas.get('script_read', {}).get('properties', {})
+    fields = [key for key in ('target_file','script_path','path') if key in props]
+    if len(fields) != 1:
+        raise StudioSourceMismatch('Studio must expose a supported script_read schema for Rojo verification')
+    args = {fields[0]:path}
+    if 'should_read_entire_file' in props:
+        args['should_read_entire_file'] = True
+    try:
+        name, args = targeted_call({'tool':'script_read', 'arguments':args}, studio_scope(profile),
+                                   set(spec['allowedTools']), schemas)
+        result = client.call(name, args, timeout=5)
+    except (ValueError, RuntimeError) as error:
+        raise StudioSourceMismatch('Cannot read the approved script in the selected Studio. Check Rojo synchronization and script_read permissions.') from error
+    structured = result.get('structuredContent')
+    source = structured.get('source') if isinstance(structured, dict) else None
+    if source is None:
+        items = result.get('content', [])
+        source = items[0].get('text') if len(items) == 1 and items[0].get('type') == 'text' else None
+    if not isinstance(source, str) or hashlib.sha256(source.encode('utf-8')).hexdigest() != expected:
+        raise StudioSourceMismatch('Studio source does not match the approved file. Check Rojo synchronization or the script_read response format.')
+
+def run(config,profile,device,task_api=None,automatic=False,source_receipt=None):
     data = profile if automatic else json.loads(pathlib.Path(profile).read_text(encoding='utf-8-sig'))
     p = validate_profile(data, device)
     if automatic and ('regression' not in p or 'studio_id' not in p):
@@ -322,22 +425,28 @@ def run(config,profile,device,task_api=None,automatic=False):
     results = []
     with Client(spec, initialize_timeout=6) as client:
         bound = prepare_session(client, p, spec)
+        if source_receipt:
+            require_state(client, bound, 'edit')
+            verify_studio_source(client, p, spec, source_receipt)
         def recover_stop():
             # Start/input requests are never replayed. Only restore Edit mode on
             # the same explicit instance after verifying the rediscovered schema.
             client.close()
             with Client(spec, initialize_timeout=6) as connection:
-                replacement = prepare_session(connection, p, spec)
+                recovery_profile = dict(p, start=bound['start'], stop=bound['stop'])
+                replacement = prepare_session(connection, recovery_profile, spec)
                 try:
                     require_state(connection, replacement, 'edit')
                 except RuntimeError:
                     stop_session(connection, replacement)
         for age in (['18-plus'] if 'regression' in p else AGE):
             results.append(one(client, bound, age, device, recover_stop if 'studio_id' in p else None, task_api))
+        if source_receipt:
+            verify_studio_source(client, p, spec, source_receipt)
     return {'tasks':results,'device':device,'server':server,'review_required':True,'mode':'studio_console_regression' if 'regression' in p else 'vision_review'}
 
 
-def company_regression(config, profile, device, task_id, digest, config_digest):
+def company_regression(config, profile, device, task_id, digest, config_digest, studio_path=None, source_hash=None):
     """Use the existing runner against the single Company-owned task."""
     import hashlib
     import sys
@@ -378,10 +487,20 @@ def company_regression(config, profile, device, task_id, digest, config_digest):
     try:
         # Parse the same verified bytes supplied to the approval snapshot.
         run(json.loads(settings.decode('utf-8-sig')), json.loads(raw.decode('utf-8-sig')), device,
-            task_api, automatic=True)
+            task_api, automatic=True, source_receipt=(studio_path, source_hash) if studio_path else None)
+        if studio_path and finished and finished['success']:
+            finished['report']['studio_source_hash'] = source_hash
+    except StudioSourceMismatch as error:
+        if finished is None:
+            finished = {'report': {'start_requested':False, 'mode':'studio_console_regression','device':device}}
+        finished['success'] = False
+        finished['report']['failure'] = str(error)
     except (ValueError, RuntimeError, OSError):
         if finished is None:
             raise
+        if studio_path and finished['success']:
+            finished['success'] = False
+            finished['report']['failure'] = 'Studio source readback could not finish.'
     if finished is None:
         raise RuntimeError('Studio did not finish the Company regression')
     return finished

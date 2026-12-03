@@ -5,7 +5,7 @@ import math
 from PIL import Image, ImageDraw
 
 OUT = Path(__file__).resolve().parents[2] / "src/desktop_assets"
-families=["claude","codex","gemini","chatgpt","deepseek","grok","astra","sol","elevenlabs","ropilot"]
+families=["claude","codex","gemini","chatgpt","deepseek","grok","astra","sol","elevenlabs"]
 colors=["#fc8f55","#e3ecff","#9bb9ff","#b9eadd","#74bcfc","#d0cfed","#b897fa","#ffcf68","#80dfd9","#a9bacf"]
 states="idle blink walk_left walk_right walk_up walk_down sit stand code talk think research draw model animate vfx audio test celebrate error sleep".split()
 for k,name in enumerate(families):

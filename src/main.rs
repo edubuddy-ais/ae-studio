@@ -19,6 +19,7 @@ mod departments;
 mod core_knowledge;
 mod extension;
 mod profiles;
+mod cli_accounts;
 mod providers;
 mod reusable;
 mod generated_assets;
@@ -96,6 +97,7 @@ struct App {
     vault: PathBuf,
     mock: bool,
     connections: Arc<Mutex<providers::Connections>>,
+    accounts: Arc<Mutex<cli_accounts::Accounts>>,
     vault_index: Arc<Mutex<vault::VaultIndex>>,
     resources: Arc<Mutex<workflow::ResourceSampler>>,
 }
@@ -223,7 +225,6 @@ async fn agents(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
 async fn providers(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>> {
     auth(&a, &h)?;
     let gemini = providers::configured(&a, "gemini");
-    let groq = providers::configured(&a, "groq");
     let openrouter = providers::configured(&a, "openrouter");
     let gateway = providers::configured(&a, "freellmapi");
     let reviewer = providers::selected_reviewer(&a)
@@ -232,13 +233,12 @@ async fn providers(State(a): State<App>, h: HeaderMap) -> ResultApi<Json<Value>>
             env::var("NEXUS_REVIEWER_ROUTE").unwrap_or_else(|_| "freellmapi".into())
         });
     Ok(Json(json!({
-        "claude":{"type":"cli","login":"external CLI","enabled":providers::cli_enabled(&a, "claude")},
-        "codex":{"type":"cli","login":"external CLI","enabled":providers::cli_enabled(&a, "codex")},
+        "claude":{"type":"cli","enabled":providers::cli_enabled(&a, "claude"),"account":cli_accounts::view(&a,"claude")},
+        "codex":{"type":"cli","enabled":providers::cli_enabled(&a, "codex"),"account":cli_accounts::view(&a,"codex")},
         "gemini":{"configured":gemini.is_some() || env::var("GEMINI_API_KEY").is_ok() && env::var("NEXUS_GEMINI_MODEL").is_ok(),
                   "managed":gemini.is_some(),"model":gemini.map(|c| c.model)},
         "freellmapi":{"configured":gateway.is_some() || free_config().is_ok(),
                       "managed":gateway.is_some(),"model":gateway.map(|c| c.model).unwrap_or_else(|| env::var("NEXUS_FREELLMAPI_MODEL").unwrap_or_else(|_| "auto".into()))},
-        "groq":{"configured":groq.is_some() || groq_config().is_ok(),"managed":groq.is_some(),"model":groq.map(|c| c.model)},
         "openrouter":{"configured":openrouter.is_some(),"managed":openrouter.is_some(),"model":openrouter.map(|c| c.model)},
         "reviewer_route":reviewer,"mock":a.mock,
         "free_reviewer_policy":"Explicit route only; verify free-tier account; no automatic direct fallback"
@@ -558,62 +558,6 @@ async fn free_text_configured(
         chars(&workflow::redact(&content.replace(&key, "[REDACTED]")), if max_tokens <= 768 { 6000 } else { 16000 })
     ))
 }
-fn groq_config() -> Result<String, String> {
-    if env::var("NEXUS_GROQ_FREE_ONLY_CONFIRMED").ok().as_deref() != Some("1") {
-        return Err(
-            "Confirm your Groq account is on the free plan before enabling direct Groq".into(),
-        );
-    }
-    let key = env::var("GROQ_API_KEY").map_err(|_| "Groq key not configured")?;
-    if !key.starts_with("gsk_")
-        || key.len() < 20
-        || key.len() > 512
-        || !key.bytes().all(|b| b.is_ascii_graphic())
-    {
-        return Err("Invalid Groq key format".into());
-    }
-    Ok(key)
-}
-async fn groq_review(
-    a: &App,
-    prompt: &str,
-    configured: Option<providers::ConnectionConfig>,
-    max_tokens: u64,
-) -> Result<String, String> {
-    let (key, model) = match configured {
-        Some(c) => (c.key, c.model),
-        None => (
-            groq_config()?,
-            env::var("NEXUS_GROQ_MODEL").unwrap_or_else(|_| "openai/gpt-oss-120b".into()),
-        ),
-    };
-    check_task_context(prompt, Some(&model))?;
-    budget(a, "groq")?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(70))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "Groq client initialization failed")?;
-    let r=client.post("https://api.groq.com/openai/v1/chat/completions").bearer_auth(&key).json(&json!({"model":model,"messages":[{"role":"user","content":prompt}],"max_completion_tokens":max_tokens,"stream":false})).send().await.map_err(|_|"Groq connection failed")?;
-    if !r.status().is_success() {
-        return Err(format!(
-            "Groq HTTP {} (no paid or gateway fallback)",
-            r.status().as_u16()
-        ));
-    }
-    let v = providers::json_response(r, 256 * 1024).await?;
-    let content = v
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "No text from Groq reviewer".to_string())?;
-    Ok(format!(
-        "Direct Groq (text evidence only)\n{}",
-        chars(&content.replace(&key, "[REDACTED]"), 16000)
-    ))
-}
-
 async fn reviewer_text(a: &App, prompt: &str, max_tokens: u64, default: &str) -> Result<String,String> {
     let (route, config) = match providers::selected_reviewer(a) {
         Some((route, Some(config))) => (route, Some(config)),
@@ -622,7 +566,6 @@ async fn reviewer_text(a: &App, prompt: &str, max_tokens: u64, default: &str) ->
     };
     match route {
         "ae" => ai_gateway::review(a, prompt).await,
-        "groq" => groq_review(a, prompt, config, max_tokens).await,
         "freellmapi" => free_text_configured(a, prompt, max_tokens, config).await,
         "openrouter" => {
             let config = config.ok_or("Connect an OpenRouter free model in Settings")?;
@@ -638,7 +581,7 @@ async fn specialist_text(a: &App, prompt: &str, setting: &str) -> Result<String,
         Ok(route) if route == "freellmapi" => free_text(a, prompt, 1800).await,
         Ok(_) => Err(format!("Unknown route for {setting}")),
         Err(_) => match usage_policy::specialist_cli(a)? {
-            Some(account)=>native_text(a,&account,prompt.to_owned()).await,
+            Some(account)=>specialist_account_text(a,&account,prompt.to_owned()).await,
             None=>reviewer_text(a, prompt, 1800, "freellmapi").await,
         },
     }
@@ -684,7 +627,8 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
         if t.prompt.len() > 8000 && !t.prompt.starts_with("Extract every requirement, constraint and dependency in section ") { return Err("Light worker task exceeds 8000 bytes; delegate to a lead".into()); }
         return reviewer_text(a, &prompt, 768, "freellmapi").await;
     }
-    let route = profiles::assignment(a, &t.agent)?.lead;
+    let assignment = profiles::assignment(a, &t.agent)?;
+    let route = assignment.lead;
     if tester(&t.agent) {
         let route = env::var("NEXUS_REVIEWER_ROUTE").unwrap_or_else(|_| "freellmapi".into());
         return reviewer_text(a, &prompt, 1800, &route).await;
@@ -717,23 +661,47 @@ async fn run_task(a: &App, t: &NewTask, prompt: String) -> Result<String, String
             .map(|s| chars(s, 16000))
             .ok_or_else(|| "Gemini returned no text".into());
     }
-    native_text(a,&route,prompt).await
+    native_text_model(a, &route, prompt, assignment.model.as_deref()).await
 }
 
-async fn native_text(a:&App,route:&str,prompt:String)->Result<String,String>{
+static NATIVE:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+
+async fn specialist_account_text(a: &App, account: &str, prompt: String) -> Result<String, String> {
+    let session = cli_accounts::view(a, account);
+    match session["state"].as_str() {
+        Some("connection_failed" | "authentication_expired" | "usage_limit_reached") =>
+            Err(format!("{account}: {} Refresh the account in Settings before retrying.",
+                session["detail"].as_str().unwrap_or("Connection unavailable."))),
+        _ => native_text(a, account, prompt).await,
+    }
+}
+
+async fn native_text(a: &App, route: &str, prompt: String) -> Result<String, String> {
+    native_text_model(a, route, prompt, None).await
+}
+
+async fn native_text_model(a:&App,route:&str,prompt:String,model:Option<&str>)->Result<String,String>{
     // The planner and advisory specialists can share a connected CLI. Serialize
     // native processes even when independent HTTP-model tasks run concurrently.
-    static NATIVE:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
     let _slot=NATIVE.acquire().await.map_err(|_|"CLI scheduler closed")?;
     // CLI connections opt-in: external configuration and sandbox policy remain the user's responsibility.
     if !providers::cli_enabled(a, &route) {
         return Err("Sign in and enable this CLI in Settings".into());
     }
-    let lead = usage_policy::lead(a, &route)?;
-    check_task_context(&prompt, Some(&lead.model))?;
-    budget(a, &route)?;
+    if let Err(error) = cli_accounts::require_session(route).await {
+        cli_accounts::session_error(a, route, &error);
+        return Err(error);
+    }
+    let lead = usage_policy::lead(a, route)?;
+    let model = model.unwrap_or(&lead.model);
+    check_task_context(&prompt, Some(model))?;
+    if let Err(error) = budget(a, route) {
+        let result = Err(error);
+        cli_accounts::inference_result(a, route, &result);
+        return result;
+    }
     let mut c = if route == "claude" {
-        let mut c = Command::new(providers::cli_path("claude")?);
+        let mut c = cli_accounts::command("claude")?;
         c.args([
             "-p",
             "--output-format",
@@ -743,32 +711,38 @@ async fn native_text(a:&App,route:&str,prompt:String)->Result<String,String>{
             "--strict-mcp-config",
             "--mcp-config",
             r#"{"mcpServers":{}}"#,
+            "--setting-sources",
+            "",
             "--max-turns",
             "1",
         ]);
-        if !lead.model.is_empty(){c.args(["--model",lead.model.as_str()]);}
+        if !model.is_empty(){c.args(["--model",model]);}
         if lead.effort!="default"{c.args(["--effort",lead.effort.as_str()]);}
         c
     } else {
-        let mut c = Command::new(providers::cli_path("codex")?);
+        let mut c = cli_accounts::command("codex")?;
         c.args([
             "--ask-for-approval",
             "never",
             "exec",
             "--ignore-user-config",
+            "-c",
+            "model_provider=\"openai\"",
             "--ephemeral",
             "--sandbox",
             "read-only",
             "--skip-git-repo-check",
         ]);
-        if !lead.model.is_empty(){c.args(["--model",lead.model.as_str()]);}
+        if !model.is_empty(){c.args(["--model",model]);}
         if lead.effort!="default"{c.args(["-c",&format!("model_reasoning_effort=\"{}\"",lead.effort)]);}
         c.args(["--", "-"]);
         c
     };
     c.current_dir(&a.project).kill_on_drop(true);
     providers::clean_cli_env(&mut c);
-    providers::run_cli(c, prompt).await
+    let result = providers::run_cli(c, prompt).await;
+    cli_accounts::inference_result(a, route, &result);
+    result
 }
 
 fn valid_gemini_model(model: &str) -> bool {
@@ -812,7 +786,14 @@ fn claim(a: &App, workers: usize) -> Result<Option<(i64, NewTask)>, String> {
             OR NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r USING(workflow_id) WHERE mt.task_id=active.id)
         ))
       ))
-      AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks smt JOIN studio_missions sm ON sm.workflow_id=smt.workflow_id WHERE smt.task_id=tasks.id AND NOT ((smt.phase='planning' AND sm.state='planning') OR (smt.phase='delivery' AND sm.state='approved'))) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN studio_mission_metadata mm ON mt.workflow_id=mm.workflow_id WHERE mt.task_id=tasks.id AND mm.start_utc>strftime('%Y-%m-%d %H:%M','now')) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r ON r.workflow_id=mt.workflow_id WHERE mt.task_id=tasks.id AND r.paused=1) AND NOT EXISTS(SELECT 1 FROM effective_dependencies d JOIN tasks p ON p.id=d.requires_id WHERE d.task_id=tasks.id AND p.status NOT IN ('completed','approved')) AND NOT EXISTS(SELECT 1 FROM task_resources r JOIN task_resources q ON r.resource=q.resource JOIN tasks p ON p.id=q.task_id WHERE r.task_id=tasks.id AND p.status IN ('running','cancelling')) ORDER BY id LIMIT 1",[active],|r|{let s:String=r.get(3)?;Ok((r.get::<_,i64>(0)?,NewTask{agent:r.get(1)?,prompt:r.get(2)?,skills:serde_json::from_str(&s).unwrap_or_default()}))}).optional().map_err(|e|e.to_string())?;
+      AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks smt JOIN studio_missions sm ON sm.workflow_id=smt.workflow_id WHERE smt.task_id=tasks.id AND NOT ((smt.phase='planning' AND sm.state='planning') OR (smt.phase='delivery' AND sm.state IN ('approved','accepted') AND (
+          sm.state='approved' OR EXISTS(
+            SELECT 1 FROM studio_regression_writes w
+            JOIN proposals p ON p.id=w.proposal_id
+            JOIN company_revisions r ON r.workflow_id=sm.workflow_id
+            JOIN company_threads c ON c.id=r.thread_id AND c.active_revision=r.revision
+            WHERE (w.task_id=smt.task_id OR w.triage_task_id=smt.task_id) AND p.state='applied'
+          ))))) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN studio_mission_metadata mm ON mt.workflow_id=mm.workflow_id WHERE mt.task_id=tasks.id AND mm.start_utc>strftime('%Y-%m-%d %H:%M','now')) AND NOT EXISTS(SELECT 1 FROM studio_mission_tasks mt JOIN company_revisions r ON r.workflow_id=mt.workflow_id WHERE mt.task_id=tasks.id AND r.paused=1) AND NOT EXISTS(SELECT 1 FROM effective_dependencies d JOIN tasks p ON p.id=d.requires_id WHERE d.task_id=tasks.id AND p.status NOT IN ('completed','approved')) AND NOT EXISTS(SELECT 1 FROM task_resources r JOIN task_resources q ON r.resource=q.resource JOIN tasks p ON p.id=q.task_id WHERE r.task_id=tasks.id AND p.status IN ('running','cancelling')) ORDER BY id LIMIT 1",[active],|r|{let s:String=r.get(3)?;Ok((r.get::<_,i64>(0)?,NewTask{agent:r.get(1)?,prompt:r.get(2)?,skills:serde_json::from_str(&s).unwrap_or_default()}))}).optional().map_err(|e|e.to_string())?;
     if let Some((id, _)) = &t {
         tx.execute("UPDATE tasks SET status='running' WHERE id=?1", [id])
             .map_err(|e| e.to_string())?;
@@ -986,9 +967,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         vault,
         mock,
         connections: Arc::new(Mutex::new(connections)),
+        accounts: Arc::new(Mutex::new(cli_accounts::Accounts::default())),
         vault_index: Arc::new(Mutex::new(vault::VaultIndex::default())),
         resources: Arc::new(Mutex::new(workflow::ResourceSampler::new())),
     };
+    cli_accounts::discover(&a);
     let workers = company_worker_limit();
     for _ in 0..workers {
         tokio::spawn(worker(a.clone(),workers));
@@ -996,6 +979,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/agents", get(agents))
+        .route("/v1/providers/{agent}/account", post(cli_accounts::action))
         .route("/v1/academy/{agent}", get(academy::get))
         .route("/v1/studio/evidence-board", get(studio_company::evidence_board))
         .route("/v1/company/models/{task}", get(company_model::review).post(company_model::render))
@@ -1068,6 +1052,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/proposals/{id}/apply", post(assets::apply))
         .route("/v1/proposals/{id}/rollback", post(assets::rollback))
         .route("/v1/sfx", post(assets::sfx))
+        .route("/v1/project/health", get(regression::health))
         .route("/v1/project", get(extension::project))
         .route("/v1/checkpoints", get(checkpoints::list).post(checkpoints::save))
         .route("/v1/checkpoints/{id}", get(checkpoints::files))

@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS workflow_steps(task_id INTEGER PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS dependencies(task_id INTEGER NOT NULL REFERENCES tasks(id),requires_id INTEGER NOT NULL REFERENCES tasks(id),PRIMARY KEY(task_id,requires_id),CHECK(task_id>requires_id));
 CREATE TABLE IF NOT EXISTS task_resources(task_id INTEGER NOT NULL REFERENCES tasks(id),resource TEXT NOT NULL,PRIMARY KEY(task_id,resource));
 CREATE TABLE IF NOT EXISTS memory_events(id INTEGER PRIMARY KEY,task_id INTEGER REFERENCES tasks(id),kind TEXT NOT NULL,detail TEXT NOT NULL,created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS vault_receipt_digest ON memory_events(json_extract(detail,'$.receipt')) WHERE kind='vault_regression_receipt';
 CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),path TEXT NOT NULL,base_hash TEXT NOT NULL,content TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',old_content TEXT,applied_hash TEXT);
 
 CREATE TABLE IF NOT EXISTS audiovisual_plans(workflow_id INTEGER PRIMARY KEY REFERENCES workflows(id),vfx_draft INTEGER NOT NULL REFERENCES tasks(id),sfx_reply INTEGER NOT NULL REFERENCES tasks(id),vfx_revision INTEGER NOT NULL REFERENCES tasks(id),sfx_final INTEGER NOT NULL REFERENCES tasks(id));
@@ -13,6 +14,13 @@ CREATE TABLE IF NOT EXISTS studio_mission_tasks(task_id INTEGER PRIMARY KEY REFE
 CREATE TABLE IF NOT EXISTS studio_mission_metadata(workflow_id INTEGER PRIMARY KEY REFERENCES studio_missions(workflow_id), title TEXT NOT NULL, due_utc TEXT, start_utc TEXT, fingerprint TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS studio_mission_fingerprints ON studio_mission_metadata(fingerprint);
 CREATE TABLE IF NOT EXISTS studio_mission_concepts(task_id INTEGER PRIMARY KEY REFERENCES studio_mission_tasks(task_id), label TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS studio_regression_writes(
+    task_id INTEGER PRIMARY KEY REFERENCES studio_mission_tasks(task_id),
+    proposal_id INTEGER NOT NULL REFERENCES proposals(id),
+    device TEXT NOT NULL CHECK(device IN ('pc','mobile')),
+    triage_task_id INTEGER UNIQUE REFERENCES tasks(id),
+    UNIQUE(proposal_id,device)
+);
 CREATE TABLE IF NOT EXISTS company_threads(id INTEGER PRIMARY KEY, title TEXT NOT NULL, active_revision INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS company_revisions(thread_id INTEGER NOT NULL REFERENCES company_threads(id), revision INTEGER NOT NULL,
     workflow_id INTEGER NOT NULL UNIQUE REFERENCES studio_missions(workflow_id), instruction TEXT NOT NULL, mode TEXT NOT NULL,

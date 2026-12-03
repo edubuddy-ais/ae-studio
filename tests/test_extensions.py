@@ -16,6 +16,19 @@ class Tests(unittest.TestCase):
  def test_texture(self):
   with tempfile.TemporaryDirectory() as td,patch.dict(os.environ,{'NEXUS_DATA':td}):
    p=pathlib.Path(generate('ring','64')['path']);data=p.read_bytes();self.assertEqual(data[:8],b'\x89PNG\r\n\x1a\n');self.assertEqual(struct.unpack('>2I',data[16:24]),(64,64));self.assertGreater(len(data),100)
+ def test_glb_preview_checks_embedded_image_scope_and_dimensions(self):
+  from desktop_tools import embedded_preview_materials
+  binary = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + struct.pack('>II', 32, 64) + bytes(9)
+  view = {'buffer':0,'byteLength':len(binary)}
+  image = {'bufferView':0,'mimeType':'image/png'}
+  doc = {'buffers':[{'byteLength':len(binary)}], 'bufferViews':[view], 'images':[image]}
+  embedded_preview_materials(doc,binary)
+  for changed in [dict(doc,images=[dict(image,uri='../outside.png')]),
+                  dict(doc,buffers=[{'uri':'other.bin'}]), dict(doc,bufferViews=[dict(view,byteOffset=1)])]:
+   with self.assertRaises(ValueError): embedded_preview_materials(changed,binary)
+  with self.assertRaises(ValueError):
+   embedded_preview_materials(doc,binary[:16]+struct.pack('>II',65536,65536)+binary[24:])
+
  def test_profile(self):
   p=profile();a.validate_profile(p,'pc');p['actions']['bad']={'tool':'execute_luau','arguments':{}}
   with self.assertRaises(ValueError):a.validate_profile(p,'pc')
@@ -88,6 +101,22 @@ class Tests(unittest.TestCase):
   validate_call_arguments(schema,{'mode':'start'},'start_stop_play')
   with self.assertRaisesRegex(ValueError,'supported values'):
    validate_call_arguments(schema,{'mode':'reset'},'start_stop_play')
+ def test_measurements_require_fresh_in_range_values(self):
+  limits = {'frame_ms': {'min': 0, 'max': 25}}
+  baseline = a.runtime_measurements('DRZ_METRIC frame_ms=16', limits)
+  self.assertFalse(a.measurement_results(baseline - baseline, limits)['frame_ms']['passed'])
+  current = a.runtime_measurements('DRZ_METRIC frame_ms=16\nDRZ_METRIC frame_ms=31', limits)
+  observed = a.measurement_results(current - baseline, limits)['frame_ms']
+  self.assertEqual(observed['observed_max'], 31)
+  self.assertFalse(observed['passed'])
+  current = a.runtime_measurements('DRZ_METRIC frame_ms=16\nDRZ_METRIC frame_ms=21', limits)
+  self.assertTrue(a.measurement_results(current - baseline, limits)['frame_ms']['passed'])
+ def test_discovery_refuses_multiple_start_controls(self):
+  with self.assertRaisesRegex(ValueError, 'ambiguous'):
+   a.discover_play_controls({'properties': {
+    'mode': {'type': 'string', 'enum': ['play', 'stop']},
+    'start': {'type': 'boolean'},
+   }})
  def test_upload_preflight(self):
   with tempfile.TemporaryDirectory() as td:
    p=pathlib.Path(td)/'file.fbx';p.write_bytes(b'fixture');s={'file':str(p),'type':'Model','creator_type':'userId','creator_id':'1','name':'Fixture','sha256':hashlib.sha256(b'fixture').hexdigest(),'confirm_permanent_upload':True,'confirm_rights_and_permissions':True}

@@ -9,7 +9,7 @@ const FLOORS: [&str; 6] = [
     "Engineering",
     "Reception & lounge",
 ];
-pub(super) const FAMILIES: [&str; 10] = [
+pub(super) const FAMILIES: [&str; 9] = [
     "claude",
     "codex",
     "gemini",
@@ -19,13 +19,12 @@ pub(super) const FAMILIES: [&str; 10] = [
     "astra",
     "sol",
     "elevenlabs",
-    "ropilot",
 ];
 const FEET: [f32; 6] = [94., 159., 226., 291., 348., 421.];
 const ELEVATOR_X: f32 = 725.;
 const LANDING_X: f32 = 680.;
 const LABEL_Y: [f32; 6] = [38., 114., 179., 246., 310., 369.];
-const ART: [&[u8]; 10] = [
+const ART: [&[u8]; 9] = [
     include_bytes!("desktop_assets/employee-claude.png"),
     include_bytes!("desktop_assets/employee-codex.png"),
     include_bytes!("desktop_assets/employee-gemini.png"),
@@ -35,7 +34,6 @@ const ART: [&[u8]; 10] = [
     include_bytes!("desktop_assets/employee-astra.png"),
     include_bytes!("desktop_assets/employee-sol.png"),
     include_bytes!("desktop_assets/employee-elevenlabs.png"),
-    include_bytes!("desktop_assets/employee-ropilot.png"),
 ];
 fn load(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
     let im = image::load_from_memory(bytes)
@@ -113,14 +111,14 @@ fn desk(id: &str) -> (usize, usize, usize) {
         "artist" => (6, 2, 12),
         "sfx-designer" => (8, 3, 16),
         "vfx-designer" => (6, 2, 15),
-        "technical-artist" => (9, 2, 13),
+        "technical-artist" => (6, 2, 13),
         "creative-director" => (6, 0, 10),
         "release-manager" => (3, 0, 10),
         "researcher" => (4, 1, 11),
-        "qa-engineer" => (9, 1, 17),
+        "qa-engineer" => (7, 1, 17),
         "performance-engineer" | "security-engineer" => (5, 4, 11),
         "freellmapi-light" => (7, 5, 11),
-        id if TESTERS.contains(&id) => (9, 1, 17),
+        id if TESTERS.contains(&id) => (7, 1, 17),
         id if id.ends_with("-designer") => (7, 3, 10),
         _ => (3, 5, 10),
     }
@@ -619,5 +617,14 @@ impl Studio {
                 }
             });
         }
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn office_roles_have_bundled_portraits() {
+    for id in TESTERS.iter().copied().chain(["technical-artist", "qa-engineer"]) {
+        assert!(desk(id).0 < ART.len(), "{id}");
     }
 }

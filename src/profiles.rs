@@ -5,6 +5,8 @@ pub struct Profile {
     id: String,
     name: String,
     lead: String,
+    #[serde(default)]
+    model: Option<String>,
     instructions: String,
     #[serde(default)]
     skills: Vec<String>,
@@ -12,6 +14,7 @@ pub struct Profile {
 
 pub struct Assignment {
     pub lead: String,
+    pub model: Option<String>,
     pub instructions: String,
     pub skills: Vec<String>,
 }
@@ -20,6 +23,7 @@ pub fn assignment(a: &App, id: &str) -> Result<Assignment, String> {
     if AGENTS.iter().any(|(name, _, _)| *name == id) {
         return Ok(Assignment {
             lead: id.into(),
+            model: None,
             instructions: String::new(),
             skills: Vec::new(),
         });
@@ -27,13 +31,14 @@ pub fn assignment(a: &App, id: &str) -> Result<Assignment, String> {
     let db = a.db.lock().map_err(|_| "Database unavailable")?;
     let row = db
         .query_row(
-            "SELECT lead,instructions,skills FROM agent_profiles WHERE id=?1",
+            "SELECT lead,instructions,skills,(SELECT value FROM settings WHERE name='profile_model.'||id) FROM agent_profiles WHERE id=?1",
             [id],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
                 ))
             },
         )
@@ -42,6 +47,7 @@ pub fn assignment(a: &App, id: &str) -> Result<Assignment, String> {
         .ok_or("Unknown agent profile")?;
     Ok(Assignment {
         lead: row.0,
+        model: row.3,
         instructions: row.1,
         skills: serde_json::from_str(&row.2).map_err(|_| "Invalid agent profile skills")?,
     })
@@ -50,7 +56,7 @@ pub fn assignment(a: &App, id: &str) -> Result<Assignment, String> {
 pub fn list(a: &App) -> ResultApi<Vec<Value>> {
     let db = a.db.lock().map_err(internal)?;
     let mut stmt = db
-        .prepare("SELECT id,name,lead,instructions,skills FROM agent_profiles ORDER BY name,id")
+        .prepare("SELECT id,name,lead,instructions,skills,(SELECT value FROM settings WHERE name='profile_model.'||id) FROM agent_profiles ORDER BY name,id")
         .map_err(internal)?;
     let rows = stmt
         .query_map([], |row| {
@@ -59,6 +65,7 @@ pub fn list(a: &App) -> ResultApi<Vec<Value>> {
                 "id":row.get::<_, String>(0)?,"name":row.get::<_, String>(1)?,
                 "lead":row.get::<_, String>(2)?,"instructions":row.get::<_, String>(3)?,
                 "skills":serde_json::from_str::<Vec<String>>(&skills).unwrap_or_default(),
+                "model":row.get::<_, Option<String>>(5)?,
                 "role":"specialist",
             }))
         })
@@ -92,6 +99,9 @@ pub async fn save(
         || profile.name.trim().is_empty()
         || profile.name.len() > 100
         || !["claude", "codex", "gemini"].contains(&profile.lead.as_str())
+        || profile.model.as_deref().is_some_and(|model| {
+            !model.is_empty() && (profile.lead == "gemini" || !usage_policy::valid_model(model))
+        })
         || profile.instructions.trim().is_empty()
         || profile.instructions.len() > 4000
         || profile.skills.len() > 4
@@ -102,9 +112,10 @@ pub async fn save(
         ));
     }
     let instructions = providers::redact(&a, profile.instructions);
-    let db = a.db.lock().map_err(internal)?;
+    let mut db = a.db.lock().map_err(internal)?;
     ensure_inactive(&db, &profile.id)?;
-    db.execute(
+    let tx = db.transaction().map_err(internal)?;
+    tx.execute(
         "INSERT INTO agent_profiles(id,name,lead,instructions,skills) VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(id) DO UPDATE SET name=excluded.name,lead=excluded.lead,
              instructions=excluded.instructions,skills=excluded.skills",
@@ -117,6 +128,14 @@ pub async fn save(
         ],
     )
     .map_err(internal)?;
+    let model_key = format!("profile_model.{}", profile.id);
+    if let Some(model) = profile.model.filter(|model| !model.is_empty()) {
+        tx.execute("INSERT INTO settings(name,value) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+            params![model_key, model]).map_err(internal)?;
+    } else {
+        tx.execute("DELETE FROM settings WHERE name=?1", [model_key]).map_err(internal)?;
+    }
+    tx.commit().map_err(internal)?;
     Ok(Json(json!({"id":profile.id,"state":"saved"})))
 }
 
@@ -126,9 +145,10 @@ pub async fn remove(
     Path(id): Path<String>,
 ) -> ResultApi<Json<Value>> {
     auth(&a, &headers)?;
-    let db = a.db.lock().map_err(internal)?;
+    let mut db = a.db.lock().map_err(internal)?;
     ensure_inactive(&db, &id)?;
-    let count = db
+    let tx = db.transaction().map_err(internal)?;
+    let count = tx
         .execute("DELETE FROM agent_profiles WHERE id=?1", [&id])
         .map_err(internal)?;
     if count == 0 {
@@ -137,6 +157,8 @@ pub async fn remove(
             "Custom profile not found".into(),
         ));
     }
+    tx.execute("DELETE FROM settings WHERE name=?1", [format!("profile_model.{id}")]).map_err(internal)?;
+    tx.commit().map_err(internal)?;
     Ok(Json(json!({"id":id,"state":"removed"})))
 }
 
@@ -165,7 +187,6 @@ pub async fn mascot(
         "astra",
         "sol",
         "elevenlabs",
-        "ropilot",
     ];
     if !families.contains(&choice.family.as_str()) {
         return Err(bad("Unknown mascot"));
