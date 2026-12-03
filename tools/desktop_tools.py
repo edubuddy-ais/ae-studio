@@ -254,7 +254,9 @@ def bind_studio(client, spec, identifier):
     return {'selected_studio': identifier, 'project':str(project)}
 
 def regression_folder():
-    folder = DATA / 'company-regressions'
+    # Windows can expand short path components while resolving the directory.
+    # Compare the child against the canonical workspace root.
+    folder = DATA.resolve(strict=True) / 'company-regressions'
     folder.mkdir(parents=True, exist_ok=True)
     if folder.resolve(strict=True) != folder:
         raise ValueError('Unsafe Company regression directory')

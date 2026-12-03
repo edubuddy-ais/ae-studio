@@ -157,6 +157,26 @@ class StudioFixtureTests(unittest.TestCase):
                 agent_playtest.verify_studio_source(client, self.scope, self.spec, (path,'0'*64))
         self.assertEqual(self.calls(), [['script_read', None], ['script_read', None]])
 
+    def test_regression_folder_accepts_workspace_path_alias(self):
+        alias = self.project / '..'
+        with patch.object(desktop_tools, 'DATA', alias):
+            self.assertEqual(desktop_tools.regression_folder(),
+                             self.root.resolve() / 'company-regressions')
+
+    def test_regression_folder_rejects_redirected_child(self):
+        folder = self.root.resolve() / 'company-regressions'
+        resolve = Path.resolve
+
+        def redirected(path, *args, **kwargs):
+            if path == folder:
+                return self.project.resolve()
+            return resolve(path, *args, **kwargs)
+
+        with (patch.object(desktop_tools, 'DATA', self.root),
+              patch.object(type(folder), 'resolve', redirected)):
+            with self.assertRaisesRegex(ValueError, 'Unsafe Company regression directory'):
+                desktop_tools.regression_folder()
+
     def test_graphical_company_profile_preflights_without_starting_play(self):
         binding = self.root / 'studio-inspection.json'
         binding.write_text(json.dumps(self.scope))

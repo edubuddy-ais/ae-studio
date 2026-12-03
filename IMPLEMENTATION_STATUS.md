@@ -1,5 +1,9 @@
 # DRZ Collective implementation and verification roadmap
 
+## Windows CI regression on 2026-12-03
+
+Run [47030823964](https://github.com/edubuddy-ais/ae-studio/actions/runs/47030823964/job/143994956875) failed Windows Studio preflight with `Unsafe Company regression directory` at `tools/desktop_tools.py:260`. GitHub published the source annotation. The full log archive returned HTTP 403. Windows can canonicalize the temporary workspace path differently from the input spelling. Regression setup now resolves the workspace root first and still refuses a redirected regression directory. All eight Studio session tests and 28 Python tests passed locally on Linux, including the original preflight and new path alias and redirection cases. Both CI matrix jobs now run independently.
+
 Last reviewed on 2026-12-03. The status applies to the whole phase. Individual checks appear in the evidence column.
 
 | Phase | State | Evidence on this checkout | Open acceptance gate |
